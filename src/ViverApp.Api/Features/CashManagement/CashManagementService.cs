@@ -27,7 +27,7 @@ public sealed class CashManagementService(
         var professionals = await database.ProfessionalProfiles.AsNoTracking()
             .Where(item => item.Account.RoleCode == ViverAppRoles.Doctor || item.Account.RoleCode == ViverAppRoles.Psychologist)
             .OrderBy(item => item.Account.FullName).ThenBy(item => item.AccountId)
-            .Select(item => new CashPersonOptionResponse(item.AccountId, item.Account.FullName, item.Account.RoleCode))
+            .Select(item => new CashPersonOptionResponse(item.AccountId, ProfessionalDisplayName.Format(item.Account.FullName, item.ProfessionalTitle), item.Account.RoleCode))
             .ToArrayAsync(cancellationToken);
         var responsibles = await database.Accounts.AsNoTracking()
             .Where(item => database.CashMovements.Any(movement => movement.ResponsibleAccountId == item.Id))

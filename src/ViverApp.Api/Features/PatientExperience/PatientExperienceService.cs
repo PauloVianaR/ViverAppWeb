@@ -260,7 +260,7 @@ public sealed class PatientExperienceService(ViverAppDbContext database, Patient
         var clinicAllowed = await ClinicPaymentAllowedAsync(ct);
         var entities = await query.Include(x => x.CurrentPayment).Include(x => x.AppointmentType).Include(x => x.AppointmentServiceItems).Include(x => x.ProfessionalAccount.Account)
             .OrderByDescending(x => x.StartsAtUtc).ThenByDescending(x => x.Id).Skip((page - 1) * pageSize).Take(pageSize).ToListAsync(ct);
-        return new(entities.Select(x => new PatientPaymentItem(x.Id, x.CurrentPayment?.Id, x.AppointmentServiceItems.Count > 0 ? string.Join(" + ", x.AppointmentServiceItems.OrderBy(s => s.Ordinal).Select(s => s.NameSnapshot)) : x.AppointmentType.Name, x.ProfessionalAccount.Account.FullName,
+        return new(entities.Select(x => new PatientPaymentItem(x.Id, x.CurrentPayment?.Id, x.AppointmentServiceItems.Count > 0 ? string.Join(" + ", x.AppointmentServiceItems.OrderBy(s => s.Ordinal).Select(s => s.NameSnapshot)) : x.AppointmentType.Name, ProfessionalDisplayName.From(x.ProfessionalAccount),
             DateTime.SpecifyKind(x.StartsAtUtc, DateTimeKind.Utc), x.CurrentPayment?.StatusCode ?? "unpaid", x.CurrentPayment?.Amount ?? x.PriceAmount, x.CurrentPayment?.MethodCode,
             x.PaymentLocationCode, x.CurrentPayment?.PaidAtUtc, clinicAllowed && x.ModalityCode == "in_person" && (x.CurrentPayment == null || x.CurrentPayment.StatusCode is "reversed" or "refunded" or "canceled" or "failed"),
             (x.StatusCode is "pending" or "confirmed") && x.StartsAtUtc > Now && (x.CurrentPayment == null || x.CurrentPayment.StatusCode is "pending" or "failed" or "canceled" or "reversed" or "refunded"), x.ModalityCode)).ToArray(), page, pageSize, total);

@@ -35,7 +35,7 @@ public sealed class UsersController(
             return ValidationProblem(ModelState);
         }
 
-        var query = database.Accounts.AsNoTracking();
+        var query = database.Accounts.AsNoTracking().Include(a => a.ProfessionalProfile).AsQueryable();
         if (User.IsInRole(ViverAppRoles.Manager) && !User.IsInRole(ViverAppRoles.Administrator))
         {
             query = query.Where(item => item.RoleCode != ViverAppRoles.Administrator);
@@ -237,5 +237,6 @@ public sealed class UsersController(
         item.PhoneVerified,
         item.CreatedAtUtc,
         item.LastLoginAtUtc,
-        item.RowVersion);
+        item.RowVersion,
+        ProfessionalDisplayName.Format(item.FullName, item.ProfessionalProfile?.ProfessionalTitle));
 }

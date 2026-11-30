@@ -62,13 +62,13 @@ public sealed class ManagerExperienceController(ManagerExperienceService service
     [HttpGet("booking/slots"), EnableRateLimiting(SecurityPolicyNames.SlotRateLimit)]
     public Task<IReadOnlyList<AvailableSlotResponse>> Slots(ulong patientAccountId, ulong doctorAccountId, uint appointmentTypeId,
         string modality, DateOnly from, int days = 14, [FromQuery] uint[]? additionalAppointmentTypeIds = null,
-        int? durationMinutes = null, CancellationToken ct = default) =>
-        scheduling.GetAvailableSlotsAsync(patientAccountId, doctorAccountId, appointmentTypeId, modality, from, days, ct, additionalAppointmentTypeIds, durationMinutes);
+        int? durationMinutes = null, CancellationToken ct = default, ulong? reschedulingAppointmentId = null) =>
+        scheduling.GetAvailableSlotsAsync(patientAccountId, doctorAccountId, appointmentTypeId, modality, from, days, ct, additionalAppointmentTypeIds, durationMinutes, staffBooking: true, reschedulingAppointmentId: reschedulingAppointmentId);
     [HttpGet("booking/available-dates"), EnableRateLimiting(SecurityPolicyNames.SlotRateLimit)]
     public Task<IReadOnlyList<DateOnly>> AvailableDates(ulong patientAccountId, ulong doctorAccountId,
         uint appointmentTypeId, string modality, DateOnly from, int days = 31, [FromQuery] uint[]? additionalAppointmentTypeIds = null,
-        int? durationMinutes = null, CancellationToken ct = default) =>
-        scheduling.GetAvailableDatesAsync(patientAccountId, doctorAccountId, appointmentTypeId, modality, from, days, ct, additionalAppointmentTypeIds, durationMinutes);
+        int? durationMinutes = null, CancellationToken ct = default, ulong? reschedulingAppointmentId = null) =>
+        scheduling.GetAvailableDatesAsync(patientAccountId, doctorAccountId, appointmentTypeId, modality, from, days, ct, additionalAppointmentTypeIds, durationMinutes, staffBooking: true, reschedulingAppointmentId: reschedulingAppointmentId);
     [HttpGet("booking/professionals"), EnableRateLimiting(SecurityPolicyNames.SlotRateLimit)]
     public Task<SchedulingPage<BookingProfessionalResponse>> Professionals(uint appointmentTypeId, string modality,
         string? search = null, int page = 1, int pageSize = 50, [FromQuery] uint[]? additionalAppointmentTypeIds = null, CancellationToken ct = default) =>
@@ -94,6 +94,10 @@ public sealed class ManagerExperienceController(ManagerExperienceService service
     [HttpPost("appointments/{id:long}/payment"), EnableRateLimiting(SecurityPolicyNames.AuthenticatedOperationRateLimit)]
     public Task<ManagerPaymentResponse> ConfirmPayment(ulong id, [FromHeader(Name = "Idempotency-Key")] string key,
         ManagerPaymentConfirmRequest request, CancellationToken ct) => service.ConfirmPaymentAsync(Actor, id, key, request, ct);
+    [HttpPost("appointments/{id:long}/surcharge"), EnableRateLimiting(SecurityPolicyNames.AuthenticatedOperationRateLimit)]
+    public Task<AppointmentResponse> ApplySurcharge(ulong id, AppointmentSurchargeRequest request, CancellationToken ct) =>
+        scheduling.ApplySurchargeForManagementAsync(Actor, id, request, ct);
+
     [HttpPost("appointments/{id:long}/point-discount"), EnableRateLimiting(SecurityPolicyNames.AuthenticatedOperationRateLimit)]
     public Task<AppointmentResponse> ApplyPointDiscount(ulong id, AppointmentPointDiscountRequest request, CancellationToken ct) =>
         scheduling.ApplyPointDiscountForManagerAsync(Actor, id, request, ct);

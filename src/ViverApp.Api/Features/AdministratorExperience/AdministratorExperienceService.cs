@@ -5,6 +5,7 @@ using ViverApp.Api.Features.ClinicAdministration;
 using ViverApp.Api.Features.ClinicalOperations;
 using ViverApp.Api.Features.Identity;
 using ViverApp.Api.Features.ManagerExperience;
+using ViverApp.Api.Features.PatientScheduling;
 using ViverApp.Api.Infrastructure.Persistence.Generated;
 using ViverApp.Api.Infrastructure.Persistence.Generated.Entities;
 using ViverApp.Security;
@@ -22,7 +23,7 @@ public sealed class AdministratorExperienceService(ViverAppDbContext database, M
         "appointments.reschedule_cutoff_hours", "appointments.slot_interval_minutes", "appointments.patient_daily_limit",
         "appointments.default_consultation_minutes", "appointments.default_examination_minutes", "appointments.default_surgery_minutes",
         "appointments.default_procedure_minutes", "appointments.default_specialty_id", "manager.appointment_types_enabled", "manager.professional_schedules_enabled",
-        "manager.professional_services_enabled", "manager.point_discounts_enabled", "appointments.point_discount_max_percent",
+        "manager.professional_services_enabled", "manager.point_discounts_enabled", "appointments.point_discount_max_percent", AppointmentAdjustments.SurchargeLimitKey, AppointmentAdjustments.SingleDurationKey,
         "professional.patient_scheduling_enabled", "premium.manager_can_manage", "manager.medical_records_write_enabled",
         "cash.manager_can_reopen", "cash.manager_can_view_cumulative_totals", PatientRegistrationPolicy.AllowWithoutCpfKey, AppointmentNoShowPolicy.AllowPendingKey, AdministratorAccountService.WelcomeEmailKey,
         "appointments.interval_minutes", "communications.email_enabled", "communications.sms_enabled", "premium.manager_can_decide",
@@ -49,16 +50,16 @@ public sealed class AdministratorExperienceService(ViverAppDbContext database, M
         var counters = new AdministratorCounters(await activeUsersQuery.CountAsync(ct), await todayQuery.CountAsync(ct),
             await premiumQuery.CountAsync(ct), await approvalsQuery.CountAsync(ct), await paymentsQuery.CountAsync(ct),
             await unreadQuery.CountAsync(ct));
-        var activeUsers = await activeUsersQuery.OrderBy(x => x.FullName).Select(x => x.FullName).Take(MetricSourcePreviewLimit).ToArrayAsync(ct);
+        var activeUsers = await activeUsersQuery.OrderBy(x => x.FullName).Take(MetricSourcePreviewLimit).Select(x => ProfessionalDisplayName.Format(x.FullName, x.ProfessionalProfile == null ? null : x.ProfessionalProfile.ProfessionalTitle)).ToArrayAsync(ct);
         var todayNumbers = await todayQuery.OrderBy(x => x.StartsAtUtc).Select(x => x.AppointmentNumber).Take(MetricSourcePreviewLimit).ToArrayAsync(ct);
         var activePremium = await premiumQuery.OrderBy(x => x.Account.FullName).Select(x => x.Account.FullName).Take(MetricSourcePreviewLimit).ToArrayAsync(ct);
-        var pendingApprovalNames = await approvalsQuery.OrderBy(x => x.FullName).Select(x => x.FullName).Take(MetricSourcePreviewLimit).ToArrayAsync(ct);
+        var pendingApprovalNames = await approvalsQuery.OrderBy(x => x.FullName).Take(MetricSourcePreviewLimit).Select(x => ProfessionalDisplayName.Format(x.FullName, x.ProfessionalProfile == null ? null : x.ProfessionalProfile.ProfessionalTitle)).ToArrayAsync(ct);
         var pendingPaymentNumbers = await paymentsQuery.OrderBy(x => x.AppointmentNavigation.AppointmentNumber).Select(x => x.AppointmentNavigation.AppointmentNumber).Take(MetricSourcePreviewLimit).ToArrayAsync(ct);
         var unreadNotifications = await unreadQuery.OrderByDescending(x => x.CreatedAtUtc).Select(x => x.Title).Take(MetricSourcePreviewLimit).ToArrayAsync(ct);
         var sources = new AdministratorHomeSources(activeUsers, todayNumbers, activePremium, pendingApprovalNames, pendingPaymentNumbers, unreadNotifications);
         var pending = await database.Accounts.AsNoTracking().Include(x => x.ProfessionalProfile).ThenInclude(x => x!.ProfessionalSpecialties).ThenInclude(x => x.Specialty)
             .Where(x => x.StatusCode == "pending_approval" && (x.RoleCode == "doctor" || x.RoleCode == "psychologist" || x.RoleCode == "manager"))
-            .OrderBy(x => x.CreatedAtUtc).Take(8).Select(x => new AdministratorPendingProfessional(x.Id, x.FullName, x.RoleCode,
+            .OrderBy(x => x.CreatedAtUtc).Take(8).Select(x => new AdministratorPendingProfessional(x.Id, ProfessionalDisplayName.Format(x.FullName, x.ProfessionalProfile == null ? null : x.ProfessionalProfile.ProfessionalTitle), x.RoleCode,
                 x.Email ?? x.PhoneE164, x.ProfessionalProfile == null ? null : x.ProfessionalProfile.LicenseTypeCode + " " + x.ProfessionalProfile.LicenseStateCode + " " + x.ProfessionalProfile.LicenseNumber,
                 x.ProfessionalProfile == null ? null : x.ProfessionalProfile.ProfessionalSpecialties.Where(s => s.IsPrimary).Select(s => s.Specialty.Name).FirstOrDefault(),
                 x.ProfessionalProfile == null ? null : x.ProfessionalProfile.YearsExperience, x.RowVersion)).ToListAsync(ct);
@@ -84,7 +85,7 @@ public sealed class AdministratorExperienceService(ViverAppDbContext database, M
     public Task<IReadOnlyList<ManagerServiceOption>> ServicesAsync(CancellationToken ct) => manager.ServicesAsync(ct);
     public async Task<IReadOnlyList<AdministratorDoctorAccessResponse>> DoctorAccessAsync(CancellationToken ct) => await database.ProfessionalPreferences.AsNoTracking()
         .Where(x => x.ProfessionalAccount.Account.StatusCode == "active").OrderBy(x => x.ProfessionalAccount.Account.FullName)
-        .Select(x => new AdministratorDoctorAccessResponse(x.ProfessionalAccountId, x.ProfessionalAccount.Account.FullName, x.OnlineEnabled, x.RowVersion)).ToListAsync(ct);
+        .Select(x => new AdministratorDoctorAccessResponse(x.ProfessionalAccountId, ProfessionalDisplayName.Format(x.ProfessionalAccount.Account.FullName, x.ProfessionalAccount.ProfessionalTitle), x.OnlineEnabled, x.RowVersion)).ToListAsync(ct);
     public Task<ViverApp.Api.Features.PatientScheduling.SchedulingPage<ManagerPremiumRequestResponse>> PremiumAsync(string? status, string? search, int page, int size, CancellationToken ct) => manager.PremiumAsync(status, search, page, size, ct);
     public Task<ManagerPremiumRequestResponse> DecidePremiumAsync(ulong actor, ulong id, ManagerPremiumDecisionRequest request, CancellationToken ct) => manager.DecidePremiumAsync(actor, id, request, ct, true);
     public async Task<ManagerPremiumRequestResponse> CancelPremiumAsync(ulong actor, ulong id, AdministratorPremiumCancelRequest request, CancellationToken ct)
@@ -177,16 +178,17 @@ public sealed class AdministratorExperienceService(ViverAppDbContext database, M
         { Label = g.Key, Value = g.Sum(x => x.Value), Count = g.Select(x => x.AppointmentId).Distinct().Count() }).OrderByDescending(x => x.Count).ToArray();
         var categoryRows = compositionRows.GroupBy(x => x.Category).Select(g => new
         { Label = g.Key, Value = g.Sum(x => x.Value), Count = g.Select(x => x.AppointmentId).Distinct().Count() }).OrderByDescending(x => x.Count).ToArray();
-        var doctorRows = await query.GroupBy(x => x.ProfessionalAccount.Account.FullName).Select(g => new
+        var doctorRows = await query.GroupBy(x => new { x.ProfessionalAccountId, x.ProfessionalAccount.Account.FullName, x.ProfessionalAccount.ProfessionalTitle }).Select(g => new
         {
-            Label = g.Key,
+            g.Key.FullName,
+            g.Key.ProfessionalTitle,
             Value = g.Where(x => x.AppointmentReview != null).Average(x => (double?)x.AppointmentReview!.Rating) ?? 0,
             Count = g.Count()
         }).OrderByDescending(x => x.Count).Take(20).ToListAsync(ct);
         var months = monthlyRows.Select(x => new AdministratorMetricPoint(new DateTime(x.Year, x.Month, 1).ToString("MMM/yyyy", CultureInfo.GetCultureInfo("pt-BR")), x.Value, x.Count)).ToArray();
         var statuses = statusRows.Select(x => new AdministratorMetricPoint(x.Label, 0, x.Count)).ToArray();
         var methods = methodRows.GroupBy(x => NormalizePaymentMethod(x.Label)).Select(g => new AdministratorMetricPoint(g.Key, g.Sum(x => x.Value), g.Sum(x => x.Count))).OrderByDescending(x => x.Value).ToArray();
-        var doctors = doctorRows.Select(x => new AdministratorMetricPoint(x.Label, (decimal)x.Value, x.Count)).ToArray();
+        var doctors = doctorRows.Select(x => new AdministratorMetricPoint(ProfessionalDisplayName.Format(x.FullName, x.ProfessionalTitle), (decimal)x.Value, x.Count)).ToArray();
         var revenueByUserType = revenueByUserTypeRows.GroupBy(x => new { x.Year, x.Month }).Select(g => new AdministratorRevenueByUserTypePoint(
             MonthLabel(g.Key.Year, g.Key.Month), g.Where(x => !x.IsPremium).Sum(x => x.Value), g.Where(x => x.IsPremium).Sum(x => x.Value))).ToArray();
         var paymentEvolution = paymentEvolutionRows.GroupBy(x => new { x.Year, x.Month }).Select(g => new AdministratorPaymentMethodEvolutionPoint(
@@ -290,7 +292,7 @@ public sealed class AdministratorExperienceService(ViverAppDbContext database, M
         var pendingPayments = await paymentQuery.OrderBy(x => x.AppointmentNavigation.AppointmentNumber).Select(x => x.AppointmentNavigation.AppointmentNumber).Take(MetricSourcePreviewLimit).ToArrayAsync(ct);
         var unread = await unreadQuery.OrderByDescending(x => x.CreatedAtUtc).Select(x => x.Title).Take(MetricSourcePreviewLimit).ToArrayAsync(ct);
         var high = await highQuery.OrderByDescending(x => x.CreatedAtUtc).Select(x => x.Title).Take(MetricSourcePreviewLimit).ToArrayAsync(ct);
-        var approvals = await approvalsQuery.OrderBy(x => x.FullName).Select(x => x.FullName).Take(MetricSourcePreviewLimit).ToArrayAsync(ct);
+        var approvals = await approvalsQuery.OrderBy(x => x.FullName).Take(MetricSourcePreviewLimit).Select(x => ProfessionalDisplayName.Format(x.FullName, x.ProfessionalProfile == null ? null : x.ProfessionalProfile.ProfessionalTitle)).ToArrayAsync(ct);
         var sources = new AdministratorNotificationSources(pendingPayments, unread, high, approvals);
         return new(counters, sources, items);
     }
@@ -318,9 +320,9 @@ public sealed class AdministratorExperienceService(ViverAppDbContext database, M
         var existing = await database.AdministratorNotifications.Where(x => x.AdministratorAccountId == actor).Select(x => x.SourceKey).ToListAsync(ct);
         var known = existing.ToHashSet(StringComparer.Ordinal);
         var pendingProfessionals = await database.Accounts.AsNoTracking().Where(x => x.StatusCode == "pending_approval" && (x.RoleCode == "doctor" || x.RoleCode == "psychologist" || x.RoleCode == "manager"))
-            .Select(x => new { x.Id, x.FullName, x.RoleCode, x.CreatedAtUtc }).ToListAsync(ct);
+            .Select(x => new { x.Id, x.FullName, x.RoleCode, x.CreatedAtUtc, Title = x.ProfessionalProfile == null ? null : x.ProfessionalProfile.ProfessionalTitle }).ToListAsync(ct);
         foreach (var item in pendingProfessionals) Add($"approval:{item.Id}", "approval_pending", "high", "Cadastro aguardando aprovação",
-            $"{item.FullName} solicitou acesso como {(item.RoleCode == "doctor" ? "Médico" : item.RoleCode == "psychologist" ? "Psicólogo" : "Gestor")}.", "account", item.Id.ToString(CultureInfo.InvariantCulture), item.CreatedAtUtc);
+            $"{ProfessionalDisplayName.Format(item.FullName, item.Title)} solicitou acesso como {(item.RoleCode == "doctor" ? "Médico" : item.RoleCode == "psychologist" ? "Psicólogo" : "Gestor")}.", "account", item.Id.ToString(CultureInfo.InvariantCulture), item.CreatedAtUtc);
         var premium = await database.PremiumMemberships.AsNoTracking().Include(x => x.Account).Where(x => x.StatusCode == "pending").Select(x => new { x.Id, x.Account.FullName, x.CreatedAtUtc }).ToListAsync(ct);
         foreach (var item in premium) Add($"premium:{item.Id}", "premium_pending", "warning", "Solicitação Premium pendente", $"{item.FullName} enviou uma solicitação Premium.", "premium_membership", item.Id.ToString(CultureInfo.InvariantCulture), item.CreatedAtUtc);
         var payments = await database.Payments.AsNoTracking().Include(x => x.AppointmentNavigation).ThenInclude(x => x.PatientAccount).Where(x => x.StatusCode == "pending")
@@ -394,7 +396,7 @@ public sealed class AdministratorExperienceService(ViverAppDbContext database, M
             or "premium.manager_can_manage" or "manager.medical_records_write_enabled" or "manager.point_discounts_enabled"
             or "cash.manager_can_reopen" or "cash.manager_can_view_cumulative_totals" or "appointments.allow_elapsed_same_day_booking"
             or PatientRegistrationPolicy.AllowWithoutCpfKey
-            or AppointmentNoShowPolicy.AllowPendingKey
+            or AppointmentNoShowPolicy.AllowPendingKey or AppointmentAdjustments.SingleDurationKey
             or AdministratorAccountService.WelcomeEmailKey
             or "appointments.arrival_notifications_enabled" or "appointments.arrival_popup_enabled" or "appointments.arrival_sound_enabled" or "appointments.arrival_mark_read_on_open")
         { if (value.ValueKind is not (JsonValueKind.True or JsonValueKind.False)) throw new JsonException(); return; }
@@ -409,7 +411,7 @@ public sealed class AdministratorExperienceService(ViverAppDbContext database, M
             "appointments.cancellation_cutoff_hours" or "appointments.reschedule_cutoff_hours" => number is >= 0 and <= 720,
             "appointments.slot_interval_minutes" or "appointments.interval_minutes" => number is >= 0 and <= 240,
             "appointments.patient_daily_limit" => number is >= 1 and <= 20,
-            "appointments.point_discount_max_percent" => number is >= 0 and <= 100,
+            "appointments.point_discount_max_percent" or AppointmentAdjustments.SurchargeLimitKey => number is >= 0 and <= 100,
             "appointments.default_consultation_minutes" or "appointments.default_examination_minutes" or "appointments.default_surgery_minutes" or "appointments.default_procedure_minutes" => number is >= 5 and <= 480,
             "appointments.arrival_sound_volume" => number is >= 0 and <= 100,
             "appointments.arrival_notification_retention_days" => number is >= 1 and <= 365,

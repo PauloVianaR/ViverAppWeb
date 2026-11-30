@@ -469,13 +469,26 @@ public sealed class PatientSchedulingConcurrencyTests
                     $"discount-{Guid.NewGuid():N}",
                     new ManagerAppointmentCreateRequest(fixture.PatientId, fixture.DoctorId,
                         fixture.AppointmentTypeId, "online", fixture.LocalDate, new TimeOnly(10, 0),
-                        null, null, "percent", 20m), CancellationToken.None);
+                        null, null, "percent", 20m, SurchargeKindCode: "percent", SurchargeValue: 10m), CancellationToken.None);
                 Assert.Equal(100m, created.Response.BasePriceAmount);
                 Assert.Equal(10m, created.Response.PremiumDiscountPercent);
                 Assert.Equal(18m, created.Response.PointDiscountAmount);
-                Assert.Equal(72m, created.Response.PriceAmount);
+                Assert.Equal(9m, created.Response.SurchargeAmount);
+                Assert.Equal(81m, created.Response.PriceAmount);
                 var persisted = await database.Appointments.SingleAsync(x => x.Id == created.Response.Id);
                 Assert.Equal(managerId, persisted.PointDiscountByAccountId);
+                var replaced = await scheduling.ApplySurchargeForManagementAsync(managerId, persisted.Id,
+                    new AppointmentSurchargeRequest("amount", 12m, persisted.RowVersion), default);
+                Assert.Equal(84m, replaced.PriceAmount);
+                var reducedDiscount = await scheduling.ApplyPointDiscountForManagerAsync(managerId, persisted.Id,
+                    new AppointmentPointDiscountRequest("amount", 14m, replaced.RowVersion), default);
+                Assert.Equal(88m, reducedDiscount.PriceAmount);
+                Assert.Equal(12m, reducedDiscount.SurchargeAmount);
+                await Assert.ThrowsAsync<SchedulingRuleException>(() => scheduling.ApplySurchargeForManagementAsync(managerId,
+                    persisted.Id, new AppointmentSurchargeRequest("amount", 28m, reducedDiscount.RowVersion), default));
+                var clearedSurcharge = await scheduling.ApplySurchargeForManagementAsync(managerId, persisted.Id,
+                    new AppointmentSurchargeRequest("none", 0m, reducedDiscount.RowVersion), default);
+                Assert.Equal(76m, clearedSurcharge.PriceAmount);
                 var pending = await scheduling.CreateForManagerAsync(managerId,
                     $"discount-after-reversal-{Guid.NewGuid():N}",
                     new ManagerAppointmentCreateRequest(fixture.PatientId, fixture.DoctorId,
@@ -541,6 +554,49 @@ public sealed class PatientSchedulingConcurrencyTests
                 await using var database = CreateContext(configuration);
                 await database.Accounts.Where(x => x.Id == managerId).ExecuteDeleteAsync();
             }
+        }
+    }
+
+    [Fact]
+    public async Task StaffSingleServiceUsesCustomDurationWhenEnabledAndRetainsItForRescheduling()
+    {
+        var configuration = LoadConfiguration();
+        var fixture = await CreateFixtureAsync(configuration);
+        const string settingKey = "appointments.allow_single_service_duration";
+        string? previousSetting = null;
+        try
+        {
+            await using var db = CreateContext(configuration);
+            var settings = db.ApplicationSettings.Where(s => s.SettingKey == settingKey);
+            previousSetting = await settings.Select(s => s.ValueJson).SingleAsync();
+            var scheduling = new PatientSchedulingService(db, new NullAuditWriter(), new FixedTimeProvider(fixture.UtcNow));
+            var request = new ManagerAppointmentCreateRequest(fixture.PatientId, fixture.DoctorId, fixture.AppointmentTypeId,
+                "online", fixture.LocalDate, new TimeOnly(10, 0), null, DurationMinutes: 2);
+            await settings.ExecuteUpdateAsync(s => s.SetProperty(x => x.ValueJson, "false"));
+            await Assert.ThrowsAsync<SchedulingRuleException>(() => scheduling.CreateForManagerAsync(fixture.DoctorId, Guid.NewGuid().ToString("N"), request, default));
+            await settings.ExecuteUpdateAsync(s => s.SetProperty(x => x.ValueJson, "true"));
+            await Assert.ThrowsAsync<SchedulingRuleException>(() => scheduling.GetAvailableSlotsAsync(fixture.PatientId,
+                fixture.DoctorId, fixture.AppointmentTypeId, "online", fixture.LocalDate, 1, default, durationMinutes: 1, staffBooking: true));
+            var slots = await scheduling.GetAvailableSlotsAsync(fixture.PatientId, fixture.DoctorId, fixture.AppointmentTypeId,
+                "online", fixture.LocalDate, 1, default, durationMinutes: 2, staffBooking: true);
+            Assert.Contains(slots, s => s.StartsAt == new TimeOnly(10, 0) && s.EndsAt == new TimeOnly(10, 2));
+            var booking = await scheduling.CreateForManagerAsync(fixture.DoctorId, Guid.NewGuid().ToString("N"), request, default);
+            Assert.Equal(TimeSpan.FromMinutes(2), booking.Response.EndsAtUtc - booking.Response.StartsAtUtc);
+            Assert.StartsWith("Dra. Médico ", booking.Response.DoctorName);
+            await settings.ExecuteUpdateAsync(s => s.SetProperty(x => x.ValueJson, "false"));
+            var reschedule = await scheduling.GetAvailableSlotsAsync(fixture.PatientId, fixture.DoctorId, fixture.AppointmentTypeId,
+                "online", fixture.LocalDate, 1, default, reschedulingAppointmentId: booking.Response.Id);
+            Assert.Contains(reschedule, s => s.StartsAt == new TimeOnly(10, 0) && s.EndsAt == new TimeOnly(10, 2));
+        }
+        finally
+        {
+            if (previousSetting is not null)
+            {
+                await using var db = CreateContext(configuration);
+                await db.ApplicationSettings.Where(s => s.SettingKey == settingKey)
+                    .ExecuteUpdateAsync(s => s.SetProperty(x => x.ValueJson, previousSetting));
+            }
+            await DeleteFixtureAsync(configuration, fixture);
         }
     }
 
@@ -1358,6 +1414,7 @@ public sealed class PatientSchedulingConcurrencyTests
             LicenseStateCode = "SP",
             LicenseTypeCode = professionalRole == ViverAppRoles.Psychologist ? "CRP" : "CRM",
             LicenseNumber = marker[..12],
+            ProfessionalTitle = professionalRole == ViverAppRoles.Psychologist ? "Psic." : "Dra.",
             DefaultAppointmentDurationMinutes = 30,
             CreatedAtUtc = now,
             UpdatedAtUtc = now,

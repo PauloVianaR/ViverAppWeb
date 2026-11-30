@@ -84,7 +84,7 @@ public sealed class PatientSchedulingService(
             .GroupBy(x => x.Appointment.ProfessionalAccountId).Select(x => new { Id = x.Key, Average = x.Average(r => (double)r.Rating), Count = x.Count() }).ToDictionaryAsync(x => x.Id, cancellationToken);
         var items = accounts.Select(account => new BookingProfessionalResponse(
             account.Id,
-            account.FullName,
+            ProfessionalDisplayName.Format(account.FullName, account.ProfessionalProfile!.ProfessionalTitle),
             account.ProfessionalProfile!.Biography,
             account.ProfessionalProfile.LicenseStateCode,
             account.ProfessionalProfile.LicenseNumber,
@@ -110,7 +110,7 @@ public sealed class PatientSchedulingService(
         int days,
         CancellationToken cancellationToken,
         IReadOnlyList<uint>? additionalAppointmentTypeIds = null,
-        int? durationMinutes = null)
+        int? durationMinutes = null, bool staffBooking = false, ulong? reschedulingAppointmentId = null)
     {
         ValidateModality(modality, allowNull: false);
         if (days is < 1 or > MaximumAvailabilityDays)
@@ -118,8 +118,22 @@ public sealed class PatientSchedulingService(
             throw BadRequest($"O período deve ter entre 1 e {MaximumAvailabilityDays} dias.");
         }
 
-        var (type, _, _, _) = await ResolveServicesAsync(appointmentTypeId, additionalAppointmentTypeIds,
-            modality, doctorId, cancellationToken, durationMinutes, allowSingleReduction: true);
+        AppointmentType type;
+        if (reschedulingAppointmentId is { } originalId)
+        {
+            var original = await database.Appointments.AsNoTracking()
+                .Where(x => x.Id == originalId && x.PatientAccountId == patientId && x.ProfessionalAccountId == doctorId
+                    && x.AppointmentTypeId == appointmentTypeId && x.ModalityCode == modality && MutableStatuses.Contains(x.StatusCode))
+                .Select(x => new { x.StartsAtUtc, x.EndsAtUtc })
+                .SingleOrDefaultAsync(cancellationToken) ?? throw NotFound("Atendimento indisponível para reagendamento.");
+            type = await RequireAppointmentTypeAsync(appointmentTypeId, modality, cancellationToken);
+            type.DurationMinutes = checked((ushort)(original.EndsAtUtc - original.StartsAtUtc).TotalMinutes);
+        }
+        else
+        {
+            (type, _, _, _) = await ResolveServicesAsync(appointmentTypeId, additionalAppointmentTypeIds,
+                modality, doctorId, cancellationToken, durationMinutes, allowSingleReduction: true, staffBooking: staffBooking);
+        }
         await RequireActiveDoctorAsync(doctorId, cancellationToken);
         var (policy, timezoneName, timezone) = await LoadConfigurationAsync(cancellationToken);
         var today = LocalDate(timeProvider.GetUtcNow(), timezone);
@@ -145,7 +159,7 @@ public sealed class PatientSchedulingService(
             timezoneName,
             timezone,
             policy,
-            excludedAppointmentId: null,
+            excludedAppointmentId: reschedulingAppointmentId,
             cancellationToken);
     }
 
@@ -153,10 +167,10 @@ public sealed class PatientSchedulingService(
         ulong patientId, ulong doctorId, uint appointmentTypeId, string modality,
         DateOnly from, int days, CancellationToken cancellationToken,
         IReadOnlyList<uint>? additionalAppointmentTypeIds = null,
-        int? durationMinutes = null)
+        int? durationMinutes = null, bool staffBooking = false, ulong? reschedulingAppointmentId = null)
     {
         var slots = await GetAvailableSlotsAsync(patientId, doctorId, appointmentTypeId,
-            modality, from, days, cancellationToken, additionalAppointmentTypeIds, durationMinutes);
+            modality, from, days, cancellationToken, additionalAppointmentTypeIds, durationMinutes, staffBooking, reschedulingAppointmentId);
         return slots.Select(slot => slot.Date).Distinct().Order().ToArray();
     }
 
@@ -282,7 +296,7 @@ public sealed class PatientSchedulingService(
         foreach (var item in serviceItems) entity.AppointmentServiceItems.Add(item);
         await database.SaveChangesAsync(cancellationToken);
         AddHistory(entity, patientId, null, entity.StatusCode, requiresPayment ? null : "Atendimento sem cobrança confirmado automaticamente", now);
-        var response = BuildResponse(entity, doctor.FullName, serviceItems[0].NameSnapshot, timezoneName, timezone, null);
+        var response = BuildResponse(entity, ProfessionalDisplayName.Format(doctor.FullName, doctor.ProfessionalProfile?.ProfessionalTitle), serviceItems[0].NameSnapshot, timezoneName, timezone, null);
         StoreIdempotency(
             $"appointment.create:{patientId}",
             idempotencyKey,
@@ -324,7 +338,7 @@ public sealed class PatientSchedulingService(
         await LockDoctorAsync(doctorId, cancellationToken);
         var (type, serviceItems, basePrice, requiresPayment) = await ResolveServicesAsync(
             request.AppointmentTypeId, request.AdditionalAppointmentTypeIds, request.ModalityCode,
-            doctorId, cancellationToken, request.DurationMinutes);
+            doctorId, cancellationToken, request.DurationMinutes, staffBooking: true);
         var specialtyId = type.SpecialtyId;
         if (request.SpecialtyId.HasValue && request.SpecialtyId != specialtyId)
             throw Conflict("Os serviços escolhidos devem pertencer à especialidade selecionada.");
@@ -367,7 +381,7 @@ public sealed class PatientSchedulingService(
         foreach (var item in serviceItems) entity.AppointmentServiceItems.Add(item);
         await database.SaveChangesAsync(cancellationToken);
         AddHistory(entity, doctorId, null, entity.StatusCode, requiresPayment ? null : "Atendimento sem cobrança confirmado automaticamente", now);
-        var response = BuildResponse(entity, doctor.FullName, serviceItems[0].NameSnapshot, timezoneName, timezone, null);
+        var response = BuildResponse(entity, ProfessionalDisplayName.Format(doctor.FullName, doctor.ProfessionalProfile?.ProfessionalTitle), serviceItems[0].NameSnapshot, timezoneName, timezone, null);
         StoreIdempotency(scope, idempotencyKey, requestHash, response, StatusCodes.Status201Created, now);
         await database.SaveChangesAsync(cancellationToken);
         await auditWriter.WriteAsync("appointment.created_by_doctor", doctorId, entity.Id,
@@ -395,7 +409,7 @@ public sealed class PatientSchedulingService(
         await LockDoctorAsync(request.ProfessionalAccountId, cancellationToken);
         var (type, serviceItems, basePrice, requiresPayment) = await ResolveServicesAsync(
             request.AppointmentTypeId, request.AdditionalAppointmentTypeIds, request.ModalityCode,
-            request.ProfessionalAccountId, cancellationToken, request.DurationMinutes);
+            request.ProfessionalAccountId, cancellationToken, request.DurationMinutes, staffBooking: true);
         var specialtyId = type.SpecialtyId;
         if (request.SpecialtyId.HasValue && request.SpecialtyId != specialtyId)
             throw BadRequest("A especialidade selecionada não corresponde ao serviço.");
@@ -436,6 +450,12 @@ public sealed class PatientSchedulingService(
             RowVersion = 1,
         };
         await ApplyPointDiscountAsync(entity, managerId, request.PointDiscountKindCode, request.PointDiscountValue, cancellationToken);
+        if (request.SurchargeKindCode is not null || request.SurchargeValue is not null)
+        {
+            await RequirePricingActorAsync(managerId, cancellationToken);
+            AppointmentAdjustments.ApplySurcharge(entity, request.SurchargeKindCode, request.SurchargeValue,
+                await AppointmentAdjustments.SurchargeLimitAsync(database, cancellationToken));
+        }
         if (request.PayLater)
         {
             if (!requiresPayment || entity.PriceAmount <= 0)
@@ -448,7 +468,7 @@ public sealed class PatientSchedulingService(
         await database.SaveChangesAsync(cancellationToken);
         AddHistory(entity, managerId, null, entity.StatusCode, request.PayLater ? "Pagar Depois autorizado · Pagamento Pendente"
             : requiresPayment ? null : "Atendimento sem cobrança confirmado automaticamente", now);
-        var response = BuildResponse(entity, doctor.FullName, serviceItems[0].NameSnapshot, timezoneName, timezone, null);
+        var response = BuildResponse(entity, ProfessionalDisplayName.Format(doctor.FullName, doctor.ProfessionalProfile?.ProfessionalTitle), serviceItems[0].NameSnapshot, timezoneName, timezone, null);
         StoreIdempotency(scope, idempotencyKey, requestHash, response, StatusCodes.Status201Created, now);
         await database.SaveChangesAsync(cancellationToken);
         await auditWriter.WriteAsync("appointment.created_by_manager", managerId, entity.Id,
@@ -466,30 +486,51 @@ public sealed class PatientSchedulingService(
     public async Task<AppointmentResponse> ApplyPointDiscountForManagerAsync(ulong actorId, ulong appointmentId,
         AppointmentPointDiscountRequest request, CancellationToken cancellationToken)
     {
+        return await UpdatePriceAdjustmentAsync(actorId, appointmentId, request.KindCode, request.Value, request.RowVersion, false, cancellationToken);
+    }
+
+    public Task<AppointmentResponse> ApplySurchargeForManagementAsync(ulong actorId, ulong appointmentId,
+        AppointmentSurchargeRequest request, CancellationToken cancellationToken) =>
+        UpdatePriceAdjustmentAsync(actorId, appointmentId, request.KindCode, request.Value, request.RowVersion, true, cancellationToken);
+
+    private async Task<AppointmentResponse> UpdatePriceAdjustmentAsync(ulong actorId, ulong appointmentId,
+        string kind, decimal value, ulong rowVersion, bool surcharge, CancellationToken cancellationToken)
+    {
         await using var transaction = database.Database.CurrentTransaction is null
             ? await database.Database.BeginTransactionAsync(IsolationLevel.Serializable, cancellationToken)
             : null;
         var appointment = await database.Appointments
             .FromSqlInterpolated($"SELECT * FROM appointments WHERE id = {appointmentId} FOR UPDATE")
             .SingleOrDefaultAsync(cancellationToken) ?? throw NotFound("Atendimento não encontrado.");
-        if (appointment.RowVersion != request.RowVersion)
+        if (appointment.RowVersion != rowVersion)
             throw Conflict("O atendimento foi alterado por outra sessão.");
         if (appointment.StatusCode is not ("pending" or "confirmed"))
-            throw Conflict("O desconto pontual só pode ser alterado antes da chegada e do início do atendimento.");
+            throw Conflict("Os ajustes de preço só podem ser alterados antes da chegada e do início do atendimento.");
         if (await database.Payments.AnyAsync(payment => payment.AppointmentId == appointmentId
                 && (payment.StatusCode == "pending" || payment.StatusCode == "authorized"
                     || payment.StatusCode == "paid"), cancellationToken))
-            throw Conflict("Este atendimento já possui uma cobrança. Cancele-a antes de conceder desconto.");
-        appointment.PriceAmount += appointment.PointDiscountAmount;
-        await ApplyPointDiscountAsync(appointment, actorId, request.KindCode, request.Value, cancellationToken);
+            throw Conflict("Este atendimento já possui uma cobrança. Cancele-a antes de alterar o preço.");
+        if (surcharge)
+        {
+            await RequirePricingActorAsync(actorId, cancellationToken);
+            AppointmentAdjustments.ApplySurcharge(appointment, kind, value,
+                await AppointmentAdjustments.SurchargeLimitAsync(database, cancellationToken));
+        }
+        else
+        {
+            appointment.PriceAmount += appointment.PointDiscountAmount - appointment.SurchargeAmount;
+            await ApplyPointDiscountAsync(appointment, actorId, kind, value, cancellationToken);
+            appointment.PriceAmount += appointment.SurchargeAmount;
+        }
         appointment.UpdatedAtUtc = timeProvider.GetUtcNow().UtcDateTime;
         appointment.RowVersion++;
         await database.SaveChangesAsync(cancellationToken);
-        await auditWriter.WriteAsync(request.KindCode == "none" ? "appointment.point_discount_removed" : "appointment.point_discount_updated", actorId, appointment.Id,
+        var action = surcharge ? "surcharge" : "point_discount";
+        await auditWriter.WriteAsync($"appointment.{action}_{(kind == "none" ? "removed" : "updated")}", actorId, appointment.Id,
             new Dictionary<string, string>
             {
-                ["kind"] = request.KindCode,
-                ["amount"] = appointment.PointDiscountAmount.ToString(CultureInfo.InvariantCulture)
+                ["kind"] = kind,
+                ["amount"] = (surcharge ? appointment.SurchargeAmount : appointment.PointDiscountAmount).ToString(CultureInfo.InvariantCulture)
             }, cancellationToken);
         if (transaction is not null) await transaction.CommitAsync(cancellationToken);
         var hydrated = await IncludeAppointmentGraph(database.Appointments.AsNoTracking())
@@ -538,7 +579,7 @@ public sealed class PatientSchedulingService(
         await database.SaveChangesAsync(cancellationToken);
         var hydrated = await IncludeAppointmentGraph(database.Appointments.AsNoTracking())
             .SingleAsync(x => x.Id == original.Id, cancellationToken);
-        var response = BuildResponse(hydrated, doctor.FullName, type.Name, timezoneName, timezone, null);
+        var response = BuildResponse(hydrated, ProfessionalDisplayName.Format(doctor.FullName, doctor.ProfessionalProfile?.ProfessionalTitle), type.Name, timezoneName, timezone, null);
         StoreIdempotency(scope, idempotencyKey, requestHash, response, 200, now); await database.SaveChangesAsync(cancellationToken);
         await auditWriter.WriteAsync("appointment.rescheduled_by_manager", managerId, original.Id,
             new Dictionary<string, string> { ["rescheduleCount"] = response.RescheduleHistory.Count.ToString(CultureInfo.InvariantCulture) }, cancellationToken);
@@ -592,7 +633,7 @@ public sealed class PatientSchedulingService(
         await database.SaveChangesAsync(cancellationToken);
         var hydrated = await IncludeAppointmentGraph(database.Appointments.AsNoTracking())
             .SingleAsync(x => x.Id == original.Id, cancellationToken);
-        var response = BuildResponse(hydrated, doctor.FullName, type.Name, timezoneName, timezone, null);
+        var response = BuildResponse(hydrated, ProfessionalDisplayName.Format(doctor.FullName, doctor.ProfessionalProfile?.ProfessionalTitle), type.Name, timezoneName, timezone, null);
         StoreIdempotency(scope, idempotencyKey, requestHash, response, StatusCodes.Status200OK, now);
         await database.SaveChangesAsync(cancellationToken);
         await auditWriter.WriteAsync("appointment.rescheduled_by_doctor", doctorId, original.Id,
@@ -717,7 +758,7 @@ public sealed class PatientSchedulingService(
         await database.SaveChangesAsync(cancellationToken);
         var hydrated = await IncludeAppointmentGraph(database.Appointments.AsNoTracking())
             .SingleAsync(x => x.Id == original.Id, cancellationToken);
-        var response = BuildResponse(hydrated, doctor.FullName, type.Name, timezoneName, timezone, null);
+        var response = BuildResponse(hydrated, ProfessionalDisplayName.Format(doctor.FullName, doctor.ProfessionalProfile?.ProfessionalTitle), type.Name, timezoneName, timezone, null);
         StoreIdempotency(
             scope,
             idempotencyKey,
@@ -974,7 +1015,7 @@ public sealed class PatientSchedulingService(
 
     private async Task<(AppointmentType SlotType, AppointmentServiceItem[] Items, decimal BasePrice, bool RequiresPayment)>
         ResolveServicesAsync(uint primaryId, IReadOnlyList<uint>? additionalIds, string modality,
-            ulong professionalId, CancellationToken cancellationToken, int? durationMinutes = null, bool allowSingleReduction = false)
+            ulong professionalId, CancellationToken cancellationToken, int? durationMinutes = null, bool allowSingleReduction = false, bool staffBooking = false)
     {
         if (additionalIds is { Count: > 19 })
             throw BadRequest("Selecione no máximo 20 serviços para um atendimento.");
@@ -991,10 +1032,14 @@ public sealed class PatientSchedulingService(
             throw Conflict("O profissional selecionado não atende a especialidade dos serviços escolhidos.");
         if (types.Any(type => type.SpecialtyId != types[0].SpecialtyId))
             throw BadRequest("Selecione serviços da mesma especialidade.");
-        if (durationMinutes.HasValue && ids.Length == 1 && (!allowSingleReduction || durationMinutes > types[0].DurationMinutes))
+        var customSingleDuration = durationMinutes.HasValue && ids.Length == 1 && staffBooking
+            && await AppointmentAdjustments.AllowsSingleDurationAsync(database, cancellationToken);
+        if (durationMinutes.HasValue && ids.Length == 1 && !customSingleDuration
+            && (!allowSingleReduction || durationMinutes > types[0].DurationMinutes))
             throw BadRequest("A duração de um único serviço é definida pelo catálogo e não pode ser alterada no agendamento.");
-        if (durationMinutes is < 5 or > 720)
-            throw BadRequest("A duração personalizada deve ficar entre 5 e 720 minutos.");
+        var minimumDuration = customSingleDuration ? 2 : 5;
+        if (durationMinutes.HasValue && (durationMinutes < minimumDuration || durationMinutes > 720))
+            throw BadRequest($"A duração personalizada deve ficar entre {minimumDuration} e 720 minutos.");
         var totalMinutes = durationMinutes ?? types.Sum(type => (int)type.DurationMinutes);
         if (totalMinutes > 720)
             throw BadRequest("A duração combinada dos serviços não pode ultrapassar 12 horas.");
@@ -1012,6 +1057,13 @@ public sealed class PatientSchedulingService(
         types[0].DurationMinutes = checked((ushort)totalMinutes);
         return (types[0], items, items.Sum(item => item.BasePriceAmount),
             items.Any(item => item.RequiresPayment));
+    }
+
+    private async Task RequirePricingActorAsync(ulong actorId, CancellationToken ct)
+    {
+        if (!await database.Accounts.AsNoTracking().AnyAsync(a => a.Id == actorId && a.StatusCode == "active"
+            && (a.RoleCode == ViverAppRoles.Manager || a.RoleCode == ViverAppRoles.Administrator), ct))
+            throw new SchedulingRuleException(403, "Somente Gestor e Administrador podem aplicar acréscimos.");
     }
 
     private async Task ApplyPointDiscountAsync(Appointment appointment, ulong actorId,
@@ -1064,7 +1116,7 @@ public sealed class PatientSchedulingService(
     }
 
     private async Task<Account> RequireActiveDoctorAsync(ulong doctorId, CancellationToken cancellationToken) =>
-        await database.Accounts.AsNoTracking()
+        await database.Accounts.AsNoTracking().Include(a => a.ProfessionalProfile)
             .SingleOrDefaultAsync(item => item.Id == doctorId
                 && (item.RoleCode == ViverAppRoles.Doctor || item.RoleCode == ViverAppRoles.Psychologist)
                 && item.StatusCode == "active"
@@ -1175,7 +1227,7 @@ public sealed class PatientSchedulingService(
                 .SingleOrDefaultAsync(cancellationToken);
         return BuildResponse(
             entity,
-            entity.ProfessionalAccount.Account.FullName,
+            ProfessionalDisplayName.From(entity.ProfessionalAccount),
             entity.AppointmentType.Name,
             timezoneName,
             timezone,
@@ -1248,6 +1300,9 @@ public sealed class PatientSchedulingService(
             PointDiscountKindCode = entity.PointDiscountKindCode,
             PointDiscountValue = entity.PointDiscountKindCode is null ? null : entity.PointDiscountValue,
             PointDiscountAmount = entity.PointDiscountAmount,
+            SurchargeKindCode = entity.SurchargeKindCode,
+            SurchargeValue = entity.SurchargeKindCode is null ? null : entity.SurchargeValue,
+            SurchargeAmount = entity.SurchargeAmount,
             PaymentDeferred = entity.PaymentDeferred,
         };
     }

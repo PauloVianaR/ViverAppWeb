@@ -158,7 +158,8 @@ public sealed class CatalogController(
         [FromQuery] string? modality = null,
         [FromQuery] string? category = null,
         [FromQuery] bool includeInactive = false,
-        CancellationToken cancellationToken = default)
+        CancellationToken cancellationToken = default,
+        [FromQuery] uint? specialtyId = null)
     {
         _ = ValidatePagination(page, pageSize, search);
         if (modality is not null && modality is not ("in_person" or "online" or "both"))
@@ -195,6 +196,8 @@ public sealed class CatalogController(
         {
             query = query.Where(item => item.CategoryCode == category);
         }
+
+        if (specialtyId.HasValue) query = query.Where(item => item.SpecialtyId == specialtyId.Value);
 
         var total = await query.CountAsync(cancellationToken);
         var entities = await query.OrderBy(item => item.Name)
@@ -281,7 +284,7 @@ public sealed class CatalogController(
                     || profile.Account.RoleCode == ViverAppRoles.Psychologist))
             .OrderBy(profile => profile.Account.FullName)
             .Select(profile => new AppointmentTypeProfessionalResponse(
-                profile.AccountId, profile.Account.FullName, profile.Account.RoleCode,
+                profile.AccountId, ProfessionalDisplayName.Format(profile.Account.FullName, profile.ProfessionalTitle), profile.Account.RoleCode,
                 profile.LicenseTypeCode + " " + profile.LicenseStateCode + " " + profile.LicenseNumber, false))
             .ToArrayAsync(cancellationToken);
         return Ok(professionals);
@@ -421,7 +424,7 @@ public sealed class CatalogController(
             .OrderBy(profile => profile.Account.FullName)
             .Select(profile => new AppointmentTypeProfessionalResponse(
                 profile.AccountId,
-                profile.Account.FullName,
+                ProfessionalDisplayName.Format(profile.Account.FullName, profile.ProfessionalTitle),
                 profile.Account.RoleCode,
                 profile.LicenseTypeCode + " " + profile.LicenseStateCode + " " + profile.LicenseNumber,
                 profile.ProfessionalSpecialties.Any(link => link.SpecialtyId == database.AppointmentTypes.Where(t => t.Id == id).Select(t => t.SpecialtyId).First() && link.Specialty.IsActive)))

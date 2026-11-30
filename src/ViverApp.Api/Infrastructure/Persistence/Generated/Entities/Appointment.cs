@@ -87,6 +87,12 @@ public partial class Appointment
 
     public bool PaymentDeferred { get; set; }
 
+    public string? SurchargeKindCode { get; set; }
+
+    public decimal SurchargeValue { get; set; }
+
+    public decimal SurchargeAmount { get; set; }
+
     public virtual ICollection<AppointmentDocument> AppointmentDocuments { get; set; } = new List<AppointmentDocument>();
 
     public virtual AppointmentOperationalReview? AppointmentOperationalReview { get; set; }

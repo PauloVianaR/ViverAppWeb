@@ -107,10 +107,15 @@
     }
     @if (!string.IsNullOrWhiteSpace(Notice)) { <UiNotice Message="@Notice" IsError="NoticeError" /> }
 </section>
+@if (Plan is not null && SelectedMode == "recurring")
+{
+    @RecurringContent
+}
 
 @code {
     [Parameter, EditorRequired] public ulong ProfessionalId { get; set; }
     [Parameter] public EventCallback<string> OnModeChanged { get; set; }
+    [Parameter] public RenderFragment? RecurringContent { get; set; }
     private IJSObjectReference? Module;
     private ulong LoadedId;
     private ProfessionalAvailabilityPlan? Plan;

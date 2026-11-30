@@ -6,6 +6,7 @@ public sealed record AppointmentPrintRow(ulong Number, string PatientName, strin
     string? Notes, string StatusCode)
 {
     public IReadOnlyList<string> CategoryCodes { get; init; } = [];
+    public decimal SurchargeAmount { get; init; }
 }
 public sealed record AppointmentPrintData(string ClinicName, string IssuedBy, DateTime LocalIssuedAt,
     string TimezoneName, string FilterDescription, IReadOnlyList<AppointmentPrintRow> Rows);

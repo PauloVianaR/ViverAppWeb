@@ -1,3 +1,4 @@
+using ViverApp.Api.Features.Identity;
 using System.Collections.Concurrent;
 using System.ComponentModel.DataAnnotations;
 using System.Globalization;
@@ -69,11 +70,11 @@ public sealed class StaffCommunicationService(
         await RequireActorAsync(actor, ct);
         var accounts = await database.Accounts.AsNoTracking()
             .Where(a => a.Id != actor && a.StatusCode == "active" && StaffRoles.Contains(a.RoleCode))
-            .Select(a => new { a.Id, a.FullName, a.RoleCode }).ToArrayAsync(ct);
+            .Select(a => new { a.Id, a.FullName, a.RoleCode, Title = a.ProfessionalProfile == null ? null : a.ProfessionalProfile.ProfessionalTitle }).ToArrayAsync(ct);
         var unread = await database.StaffMessages.AsNoTracking()
             .Where(m => m.RecipientAccountId == actor && m.ReadAtUtc == null)
             .GroupBy(m => m.SenderAccountId).Select(g => new { Id = g.Key, Count = g.Count() }).ToDictionaryAsync(x => x.Id, x => x.Count, ct);
-        return accounts.Select(a => new StaffContact(a.Id, a.FullName, a.RoleCode, presence.Online(a.Id), unread.GetValueOrDefault(a.Id)))
+        return accounts.Select(a => new StaffContact(a.Id, ProfessionalDisplayName.Format(a.FullName, a.Title), a.RoleCode, presence.Online(a.Id), unread.GetValueOrDefault(a.Id)))
             .OrderByDescending(a => a.Online).ThenBy(a => a.FullName, StringComparer.Create(new CultureInfo("pt-BR"), true)).ToArray();
     }
     public async Task<IReadOnlyList<StaffMessageView>> ConversationAsync(ulong actor, ulong other, CancellationToken ct)

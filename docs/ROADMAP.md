@@ -483,6 +483,19 @@ Cada fase deve:
 
 **Estado:** implementada e validada na branch `codex/fase-35-cadastro-edicao-usuarios-admin`, criada da main atualizada. Commit, merge na main e envio ao GitHub autorizados pelo proprietário após as validações, seguindo PR e check `portable`. Cadastro ativo e sem senha dos cinco perfis, e-mail de boas-vindas configurável e edição dos dados de qualquer cadastro, preservando papéis e segurança. Plano e evidências em [Fase 35 — Cadastro e edição administrativa](FASE-35-CADASTRO-EDICAO-USUARIOS-ADMIN.md). Migrations 0065/0066 aplicadas no MySQL local pelo fluxo DB-First. Inspeção visual integrada e entrega SMTP externa registradas nas pendências locais; ativação de produção e avanço de fase permanecem separados.
 
+## Fase 36 — Agenda, catálogo e acréscimos
+
+**Branch** · **codex/fase-36-agenda-catalogo-acrescimos**
+
+- Gestor e Admin podem adicionar, editar e remover múltiplas faixas semanais recorrentes para o mesmo profissional.
+- O catálogo da clínica exibe e filtra por especialidade. A gestão de usuários do Admin filtra por tipo de conta.
+- Acréscimos pontuais para atendimentos com cobrança aceitam reais ou percentual. O teto administrativo inicial é de 30%. Desconto pontual e acréscimo são ambos calculados sobre o valor após o desconto Premium, quando houver, e aplicados separadamente ao total. A cobrança registrada bloqueia alteração de preço.
+- O título cadastrado do profissional compõe o nome exibido nas telas, preservando o nome cadastrado para edição.
+- A configuração de duração de serviço único começa desativada. Quando ativada, o agendamento feito pela equipe aceita de 2 a 720 minutos e valida esse período na disponibilidade. A duração registrada continua válida para reagendamento.
+- A migration 0067 foi aplicada ao MySQL 8.0.41 local e os modelos EF foram regenerados a partir do banco.
+
+**Validação:** build Release sem avisos; testes de agendamento, Web e persistência aprovados. O navegador integrado confirmou faixas consecutivas nos dois perfis, filtro de catálogo no Gestor, filtro de usuários no Admin e acréscimo no atendimento. Os dados sintéticos foram removidos. O teste do gatilho clínico depende do DEFINER ausente no MySQL local, já registrado nas pendências.
+
 ## Marcos sugeridos
 
 - **Marco A — Base confiável:** Fases 0 a 4.

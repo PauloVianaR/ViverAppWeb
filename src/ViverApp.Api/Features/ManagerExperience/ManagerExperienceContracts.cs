@@ -35,6 +35,9 @@ public sealed record ManagerAppointmentResponse(ulong Id, ulong AppointmentNumbe
     public string? PointDiscountKindCode { get; init; }
     public decimal? PointDiscountValue { get; init; }
     public decimal PointDiscountAmount { get; init; }
+    public string? SurchargeKindCode { get; init; }
+    public decimal? SurchargeValue { get; init; }
+    public decimal SurchargeAmount { get; init; }
     public bool PaymentDeferred { get; init; }
     public bool CanMarkNoShow { get; init; }
     public bool PendingPayment { get; init; }
@@ -122,10 +125,13 @@ public sealed record ManagerAppointmentCreateRequest([param: Range(1, long.MaxVa
     TimeOnly LocalStartsAt, [param: StringLength(1000)] string? PatientNotes,
     IReadOnlyList<uint>? AdditionalAppointmentTypeIds = null,
     string? PointDiscountKindCode = null, decimal? PointDiscountValue = null,
-    [param: Range(5, 720)] int? DurationMinutes = null,
+    [param: Range(2, 720)] int? DurationMinutes = null,
     [param: RegularExpression("^(private|insurance)$")] string BillingFormCode = "private",
     [param: Range(1, int.MaxValue)] uint? SpecialtyId = null,
-    bool PayLater = false);
+    bool PayLater = false,
+    [param: RegularExpression("^(percent|amount)$")]
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? SurchargeKindCode = null,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] decimal? SurchargeValue = null);
 
 [JsonUnmappedMemberHandling(JsonUnmappedMemberHandling.Disallow)]
 public sealed record ManagerPremiumDecisionRequest(bool Approve, [param: StringLength(1000)] string? Notes,

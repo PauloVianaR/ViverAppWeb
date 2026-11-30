@@ -42,7 +42,8 @@ public sealed class PatientAppointmentsController(PatientSchedulingService sched
         [FromQuery] int days = 14,
         [FromQuery] uint[]? additionalAppointmentTypeIds = null,
         [FromQuery] int? durationMinutes = null,
-        CancellationToken cancellationToken = default) =>
+        CancellationToken cancellationToken = default,
+        ulong? reschedulingAppointmentId = null) =>
         ExecuteAsync(() => scheduling.GetAvailableSlotsAsync(
             ActorId,
             doctorAccountId,
@@ -50,7 +51,7 @@ public sealed class PatientAppointmentsController(PatientSchedulingService sched
             modality,
             from,
             days,
-            cancellationToken, additionalAppointmentTypeIds, durationMinutes));
+            cancellationToken, additionalAppointmentTypeIds, durationMinutes, reschedulingAppointmentId: reschedulingAppointmentId));
 
     [HttpGet("booking/available-dates")]
     [EnableRateLimiting(SecurityPolicyNames.SlotRateLimit)]
@@ -59,9 +60,10 @@ public sealed class PatientAppointmentsController(PatientSchedulingService sched
         [FromQuery] string modality, [FromQuery] DateOnly from,
         [FromQuery] int days = 31, [FromQuery] uint[]? additionalAppointmentTypeIds = null,
         [FromQuery] int? durationMinutes = null,
-        CancellationToken cancellationToken = default) =>
+        CancellationToken cancellationToken = default,
+        ulong? reschedulingAppointmentId = null) =>
         ExecuteAsync(() => scheduling.GetAvailableDatesAsync(ActorId, doctorAccountId,
-            appointmentTypeId, modality, from, days, cancellationToken, additionalAppointmentTypeIds, durationMinutes));
+            appointmentTypeId, modality, from, days, cancellationToken, additionalAppointmentTypeIds, durationMinutes, reschedulingAppointmentId: reschedulingAppointmentId));
 
     [HttpGet("appointments")]
     public Task<ActionResult<SchedulingPage<AppointmentResponse>>> GetAppointments(

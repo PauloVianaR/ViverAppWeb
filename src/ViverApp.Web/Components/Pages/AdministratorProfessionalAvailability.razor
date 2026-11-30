@@ -8,7 +8,7 @@
     else
     {
         <div class="field"><label for="admin-availability-professional">Profissional</label>
-            <select id="admin-availability-professional" @bind="SelectedId" @bind:after="LoadHoursAsync">
+            <select id="admin-availability-professional" @bind="SelectedId" @bind:after="ChangeProfessionalAsync">
                 <option value="0">Selecione</option>
                 @foreach (var professional in Professionals)
                 {
@@ -19,36 +19,45 @@
         @if (SelectedId > 0)
         {
             <ProfessionalDailyLimitsEditor @key="SelectedId" ProfessionalId="@SelectedId" />
-            <ProfessionalAvailabilityPlanner ProfessionalId="@SelectedId" OnModeChanged="mode => AvailabilityMode = mode" />
-            @if (AvailabilityMode == "recurring")
-            {
-            <section aria-labelledby="admin-recurring-heading">
-                <h3 id="admin-recurring-heading">Grade semanal recorrente</h3>
-                <p class="field-hint">Essas faixas são usadas quando o modo recorrente estiver ativo.</p>
-                <div class="administrator-grid">
-                    @foreach (var hour in WeeklyHours)
-                    {
-                        <article class="surface administrator-card">
-                            <strong>@Day(hour.DayOfWeek)</strong>
-                            <p>@TimeOnly.FromTimeSpan(hour.StartTime).ToString("HH:mm")–@TimeOnly.FromTimeSpan(hour.EndTime).ToString("HH:mm") · @hour.ModalityCode · @(hour.IsActive ? "Ativo" : "Inativo")</p>
-                            <button class="button button--secondary button--small" @onclick="()=>EditHour(hour)">Editar</button>
-                            <button class="button button--danger button--small" @onclick="()=>DeleteHourAsync(hour)">Remover</button>
-                        </article>
-                    }
-                </div>
-                <form @onsubmit="SaveHourAsync" @onsubmit:preventDefault>
-                    <h4>@(EditingHour is null ? "Adicionar faixa" : "Editar faixa")</h4>
-                    <div class="administrator-filter-grid">
-                        <div class="field"><label for="admin-recurring-day">Dia da semana</label><select id="admin-recurring-day" @bind="DayOfWeek">@for(byte day=0;day<7;day++){<option value="@day">@Day(day)</option>}</select></div>
-                        <div class="field"><label for="admin-recurring-start">Início</label><input id="admin-recurring-start" type="time" @bind="Start" /></div>
-                        <div class="field"><label for="admin-recurring-end">Fim</label><input id="admin-recurring-end" type="time" @bind="End" /></div>
-                        <div class="field"><label for="admin-recurring-modality">Modalidade</label><select id="admin-recurring-modality" @bind="Modality"><option value="both">Ambas</option><option value="in_person">Presencial</option><option value="online">Online</option></select></div>
-                    </div>
-                    <label class="patient-check"><input type="checkbox" @bind="Active" /> Faixa ativa</label>
-                    <div class="patient-actions"><button class="button" disabled="@Saving">Salvar faixa</button>@if(EditingHour is not null){<button class="button button--secondary" type="button" @onclick="ClearHour">Cancelar edição</button>}</div>
-                </form>
-            </section>
-            }
+            <ProfessionalAvailabilityPlanner @key='("planner", SelectedId)' ProfessionalId="@SelectedId">
+                <RecurringContent>
+                    <section aria-labelledby="admin-recurring-heading">
+                        <div class="section-heading">
+                            <h3 id="admin-recurring-heading">Grade semanal recorrente</h3>
+                        </div>
+                        <p class="field-hint">Essas faixas são usadas quando o modo recorrente estiver ativo.</p>
+                        <div class="administrator-grid">
+                            @foreach (var hour in WeeklyHours)
+                            {
+                                <article class="surface administrator-card">
+                                    <strong>@Day(hour.DayOfWeek)</strong>
+                                    <p>@TimeOnly.FromTimeSpan(hour.StartTime).ToString("HH:mm")–@TimeOnly.FromTimeSpan(hour.EndTime).ToString("HH:mm") · @hour.ModalityCode · @(hour.IsActive ? "Ativo" : "Inativo")</p>
+                                    <button class="button button--secondary button--small" @onclick="()=>EditHour(hour)">Editar</button>
+                                    <button class="button button--danger button--small" @onclick="()=>DeleteHourAsync(hour)">Remover</button>
+                                </article>
+                            }
+                        </div>
+                        <form @onsubmit="SaveHourAsync" @onsubmit:preventDefault>
+                            <h4>@(EditingHour is null ? "Adicionar faixa" : "Editar faixa")</h4>
+                            <div class="administrator-filter-grid">
+                                <div class="field"><label for="admin-recurring-day">Dia da semana</label><select id="admin-recurring-day" @bind="DayOfWeek">@for(byte day=0;day<7;day++){<option value="@day">@Day(day)</option>}</select></div>
+                                <div class="field"><label for="admin-recurring-start">Início</label><input id="admin-recurring-start" type="time" @bind="Start" /></div>
+                                <div class="field"><label for="admin-recurring-end">Fim</label><input id="admin-recurring-end" type="time" @bind="End" /></div>
+                                <div class="field"><label for="admin-recurring-modality">Modalidade</label><select id="admin-recurring-modality" @bind="Modality"><option value="both">Ambas</option><option value="in_person">Presencial</option><option value="online">Online</option></select></div>
+                            </div>
+                            <label class="patient-check"><input type="checkbox" @bind="Active" /> Faixa ativa</label>
+                            <div class="patient-actions">
+                                <button type="button" class="button button--secondary" @onclick="ClearHour" disabled="@Saving">Adicionar faixa</button>
+                                <button class="button" disabled="@Saving">Salvar faixa</button>
+                                @if (EditingHour is not null)
+                                {
+                                    <button class="button button--secondary" type="button" @onclick="ClearHour">Cancelar edição</button>
+                                }
+                            </div>
+                        </form>
+                    </section>
+                </RecurringContent>
+            </ProfessionalAvailabilityPlanner>
         }
     }
     @if (!string.IsNullOrWhiteSpace(Error)) { <UiNotice Message="@Error" IsError="true" /> }
@@ -64,7 +73,6 @@
     private string Modality = "both";
     private bool Active = true, Saving;
     private ulong SelectedId;
-    private string? AvailabilityMode;
     private bool Loading = true;
     private string Error = "";
 
@@ -93,9 +101,13 @@
         Loading = false;
         await InvokeAsync(StateHasChanged);
     }
+    private Task ChangeProfessionalAsync()
+    {
+        WeeklyHours = [];
+        return LoadHoursAsync();
+    }
     private async Task LoadHoursAsync()
     {
-        AvailabilityMode = null;
         if (Module is null || SelectedId == 0) { WeeklyHours = []; return; }
         try
         {
@@ -125,7 +137,7 @@
                 + (EditingHour is null ? "" : $"/{EditingHour.Id}");
             await Module.InvokeAsync<ManagerProfessionalWeeklyHour>("sendMethod", Backend.BaseUrl.ToString(), path,
                 EditingHour is null ? "POST" : "PUT", new { dayOfWeek = DayOfWeek, startTime = Start.ToTimeSpan(),
-                    endTime = End.ToTimeSpan(), validFrom = (DateOnly?)null, validUntil = (DateOnly?)null,
+                    endTime = End.ToTimeSpan(), validFrom = EditingHour?.ValidFrom, validUntil = EditingHour?.ValidUntil,
                     isActive = Active, rowVersion = EditingHour?.RowVersion ?? 0, modalityCode = Modality });
             await LoadHoursAsync();
         }

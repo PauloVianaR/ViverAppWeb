@@ -1,3 +1,4 @@
+using ViverApp.Api.Features.Identity;
 using System.ComponentModel.DataAnnotations;
 using System.Text.Json.Serialization;
 
@@ -182,7 +183,8 @@ public sealed record UserResponse(
     bool PhoneVerified,
     DateTime CreatedAtUtc,
     DateTime? LastLoginAtUtc,
-    ulong RowVersion);
+    ulong RowVersion,
+    string? DisplayName = null);
 
 [JsonUnmappedMemberHandling(JsonUnmappedMemberHandling.Disallow)]
 public sealed record ProfessionalCreateRequest(

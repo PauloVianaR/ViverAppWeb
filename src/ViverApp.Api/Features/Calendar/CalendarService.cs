@@ -91,6 +91,7 @@ public sealed class CalendarService(ViverAppDbContext database)
                 PatientName = item.PatientAccount.FullName,
                 item.ProfessionalAccountId,
                 ProfessionalName = item.ProfessionalAccount.Account.FullName,
+                item.ProfessionalAccount.ProfessionalTitle,
                 item.StatusCode,
                 item.AppointmentType.CategoryCode,
                 AppointmentTypeName = item.AppointmentType.Name,
@@ -103,7 +104,7 @@ public sealed class CalendarService(ViverAppDbContext database)
 
         var items = rows.Select(item => new CalendarItemResponse(
             item.Id, item.AppointmentNumber, item.PatientName, item.ProfessionalAccountId,
-            item.ProfessionalName, item.StatusCode, item.CategoryCode, item.Services.Length > 0 ? string.Join(" + ", item.Services) : item.AppointmentTypeName,
+            ProfessionalDisplayName.Format(item.ProfessionalName, item.ProfessionalTitle), item.StatusCode, item.CategoryCode, item.Services.Length > 0 ? string.Join(" + ", item.Services) : item.AppointmentTypeName,
             item.ModalityCode, DateTime.SpecifyKind(item.StartsAtUtc, DateTimeKind.Utc),
             DateTime.SpecifyKind(item.EndsAtUtc, DateTimeKind.Utc))).ToArray();
         return new(view, anchor, start, endExclusive.AddDays(-1), timezoneName, items, [], allowElapsed);
@@ -116,7 +117,7 @@ public sealed class CalendarService(ViverAppDbContext database)
             .OrderBy(item => item.FullName)
             .Select(item => new CalendarProfessionalResponse(
                 item.Id,
-                item.FullName,
+                ProfessionalDisplayName.Format(item.FullName, item.ProfessionalProfile!.ProfessionalTitle),
                 item.RoleCode,
                 item.ProfessionalProfile!.LicenseTypeCode + " " + item.ProfessionalProfile.LicenseStateCode + " " + item.ProfessionalProfile.LicenseNumber))
             .ToArrayAsync(cancellationToken);
