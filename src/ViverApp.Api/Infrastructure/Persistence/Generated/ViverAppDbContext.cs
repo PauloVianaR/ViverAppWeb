@@ -751,6 +751,15 @@ public partial class ViverAppDbContext : DbContext
                 .HasMaxLength(20)
                 .HasDefaultValueSql("'pending'")
                 .HasColumnName("status_code");
+            entity.Property(e => e.SurchargeAmount)
+                .HasPrecision(13)
+                .HasColumnName("surcharge_amount");
+            entity.Property(e => e.SurchargeKindCode)
+                .HasMaxLength(10)
+                .HasColumnName("surcharge_kind_code");
+            entity.Property(e => e.SurchargeValue)
+                .HasPrecision(13)
+                .HasColumnName("surcharge_value");
             entity.Property(e => e.UpdatedAtUtc)
                 .HasMaxLength(6)
                 .HasColumnName("updated_at_utc");

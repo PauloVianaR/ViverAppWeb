@@ -59,7 +59,7 @@ public sealed class DoctorExperienceService(ViverAppDbContext database, UserMana
             profile.YearsExperience, profile.DefaultAppointmentDurationMinutes, specialties,
             preference?.EmailEnabled ?? true, preference?.SmsEnabled ?? true, preference?.OnlineEnabled ?? true,
             preference?.MaxOnlineDaily ?? 8, preference?.MaxInPersonDaily ?? 16,
-            ratings?.Average, ratings?.Count ?? 0, account.RowVersion, profile.RowVersion, preference?.RowVersion ?? 0, profile.LicenseTypeCode);
+            ratings?.Average, ratings?.Count ?? 0, account.RowVersion, profile.RowVersion, preference?.RowVersion ?? 0, profile.LicenseTypeCode, ProfessionalDisplayName.From(profile));
     }
 
     public async Task<ProfessionalProfileResponse> UpdateProfileAsync(ulong doctor, ProfessionalProfileUpdateRequest request, CancellationToken ct)
@@ -391,6 +391,9 @@ public sealed class DoctorExperienceService(ViverAppDbContext database, UserMana
             PointDiscountKindCode = x.PointDiscountKindCode,
             PointDiscountValue = x.PointDiscountKindCode is null ? null : x.PointDiscountValue,
             PointDiscountAmount = x.PointDiscountAmount,
+            SurchargeKindCode = x.SurchargeKindCode,
+            SurchargeValue = x.SurchargeKindCode is null ? null : x.SurchargeValue,
+            SurchargeAmount = x.SurchargeAmount,
             PendingPayment = AppointmentPaymentPolicy.DeferredOutstanding(x),
         };
     }

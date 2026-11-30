@@ -87,6 +87,9 @@ public sealed record WebAppointment(
     public string? PointDiscountKindCode { get; init; }
     public decimal? PointDiscountValue { get; init; }
     public decimal PointDiscountAmount { get; init; }
+    public string? SurchargeKindCode { get; init; }
+    public decimal? SurchargeValue { get; init; }
+    public decimal SurchargeAmount { get; init; }
     public bool PaymentDeferred { get; init; }
 }
 

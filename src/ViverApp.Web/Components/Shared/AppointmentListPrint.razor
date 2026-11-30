@@ -29,7 +29,7 @@
                         <td>@row.Services<small>@CombinedCategories(row.CategoryCodes,row.CategoryCode) · @row.Specialty</small></td>
                         <td>@(row.BillingFormCode == "insurance" ? "Convênio" : "Particular")<small>
                             @if (!row.RequiresPayment) { <span>Sem cobrança</span> }
-                            else { @if (row.BasePriceAmount > row.PriceAmount) { <s>@Money(row.BasePriceAmount)</s><br /><span>Desconto @Money(row.BasePriceAmount-row.PriceAmount)</span><br /> }<strong>@Money(row.PriceAmount)</strong> }
+                            else { @if (row.BasePriceAmount > row.PriceAmount - row.SurchargeAmount) { <s>@Money(row.BasePriceAmount)</s><br /><span>Desconto @Money(row.BasePriceAmount-row.PriceAmount+row.SurchargeAmount)</span><br /> }@if (row.SurchargeAmount > 0) { <span>Acréscimo @Money(row.SurchargeAmount)</span><br /> }<strong>@Money(row.PriceAmount)</strong> }
                         </small></td>
                         <td>@(row.RequiresPayment ? row.IsPaid ? "Pago" : "Não pago" : "Sem cobrança")<small>@Status(row.StatusCode)</small></td>
                         <td>@if(row.PaymentDeferred && row.RequiresPayment && !row.IsPaid){<strong>Pagamento Pendente</strong><br /> }@row.Notes</td>

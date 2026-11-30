@@ -9,7 +9,7 @@ public sealed record ProfessionalProfileData(ulong AccountId, string FullName, s
     string ProfessionalTitle, string LicenseStateCode, string LicenseNumber, string? Biography, ushort YearsExperience,
     ushort DefaultAppointmentDurationMinutes, IReadOnlyList<ProfessionalSpecialty> Specialties, bool EmailEnabled, bool SmsEnabled,
     bool OnlineEnabled, ushort MaxOnlineDaily, ushort MaxInPersonDaily, double? AverageRating, int ReviewCount,
-    ulong AccountRowVersion, ulong ProfileRowVersion, ulong PreferenceRowVersion, string LicenseTypeCode = "CRM");
+    ulong AccountRowVersion, ulong ProfileRowVersion, ulong PreferenceRowVersion, string LicenseTypeCode = "CRM", string? DisplayName = null);
 public sealed record ProfessionalService(uint Id, string Name, string? Description, string CategoryCode, string ModalityCode,
     ushort DurationMinutes, decimal PriceAmount, bool RequiresPayment, bool IsActive, bool Offered, ulong RowVersion, uint SpecialtyId = 0);
 public sealed record DoctorAppointment(ulong Id, ulong AppointmentNumber, ulong PatientAccountId, string PatientName, int? PatientAge, uint AppointmentTypeId, string Service,
@@ -24,6 +24,9 @@ public sealed record DoctorAppointment(ulong Id, ulong AppointmentNumber, ulong 
     public string? PointDiscountKindCode { get; init; }
     public decimal? PointDiscountValue { get; init; }
     public decimal PointDiscountAmount { get; init; }
+    public string? SurchargeKindCode { get; init; }
+    public decimal? SurchargeValue { get; init; }
+    public decimal SurchargeAmount { get; init; }
     public bool PendingPayment { get; init; }
     public bool CanMarkNoShow { get; init; }
 }

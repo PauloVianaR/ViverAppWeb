@@ -68,18 +68,18 @@ public sealed class DoctorExperienceController(DoctorExperienceService service, 
     [HttpGet("booking/slots"), EnableRateLimiting(SecurityPolicyNames.SlotRateLimit)]
     public async Task<IReadOnlyList<AvailableSlotResponse>> Slots(ulong patientAccountId, uint appointmentTypeId, string modality,
         DateOnly from, int days = 14, [FromQuery] uint[]? additionalAppointmentTypeIds = null,
-        int? durationMinutes = null, CancellationToken ct = default)
+        int? durationMinutes = null, CancellationToken ct = default, ulong? reschedulingAppointmentId = null)
     {
         await service.EnsurePatientSchedulingEnabledAsync(ct);
-        return await scheduling.GetAvailableSlotsAsync(patientAccountId, Actor, appointmentTypeId, modality, from, days, ct, additionalAppointmentTypeIds, durationMinutes);
+        return await scheduling.GetAvailableSlotsAsync(patientAccountId, Actor, appointmentTypeId, modality, from, days, ct, additionalAppointmentTypeIds, durationMinutes, staffBooking: true, reschedulingAppointmentId: reschedulingAppointmentId);
     }
     [HttpGet("booking/available-dates"), EnableRateLimiting(SecurityPolicyNames.SlotRateLimit)]
     public async Task<IReadOnlyList<DateOnly>> AvailableDates(ulong patientAccountId, uint appointmentTypeId,
         string modality, DateOnly from, int days = 31, [FromQuery] uint[]? additionalAppointmentTypeIds = null,
-        int? durationMinutes = null, CancellationToken ct = default)
+        int? durationMinutes = null, CancellationToken ct = default, ulong? reschedulingAppointmentId = null)
     {
         await service.EnsurePatientSchedulingEnabledAsync(ct);
-        return await scheduling.GetAvailableDatesAsync(patientAccountId, Actor, appointmentTypeId, modality, from, days, ct, additionalAppointmentTypeIds, durationMinutes);
+        return await scheduling.GetAvailableDatesAsync(patientAccountId, Actor, appointmentTypeId, modality, from, days, ct, additionalAppointmentTypeIds, durationMinutes, staffBooking: true, reschedulingAppointmentId: reschedulingAppointmentId);
     }
     [HttpPost("appointments"), EnableRateLimiting(SecurityPolicyNames.WriteRateLimit)]
     public async Task<ActionResult<AppointmentResponse>> Create([FromHeader(Name = "Idempotency-Key")] string key,

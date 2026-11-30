@@ -17,7 +17,7 @@ using ViverApp.Security;
 namespace ViverApp.Api.Features.PatientScheduling;
 
 public sealed record BookingWorkspaceSpecialty(uint Id, string Name);
-public sealed record BookingWorkspaceOptions(uint? DefaultSpecialtyId, IReadOnlyList<BookingWorkspaceSpecialty> Specialties);
+public sealed record BookingWorkspaceOptions(uint? DefaultSpecialtyId, IReadOnlyList<BookingWorkspaceSpecialty> Specialties, bool AllowSingleServiceDuration, decimal SurchargeMaxPercent);
 public sealed record BookingWorkspaceMetadata(string BillingFormCode, uint? SpecialtyId, ulong RowVersion, string? SpecialtyName = null,
     string StatusCode = "", DateTime StartsAtUtc = default, DateTime EndsAtUtc = default);
 [JsonUnmappedMemberHandling(JsonUnmappedMemberHandling.Disallow)]
@@ -44,7 +44,9 @@ public sealed class BookingWorkspaceController(ViverAppDbContext database, Manag
         var value = await database.ApplicationSettings.AsNoTracking()
             .Where(x => x.SettingKey == "appointments.default_specialty_id" && !x.IsSecret)
             .Select(x => x.ValueJson).SingleOrDefaultAsync(ct);
-        return new(uint.TryParse(value, out var id) && specialties.Any(x => x.Id == id) ? id : null, specialties);
+        return new(uint.TryParse(value, out var id) && specialties.Any(x => x.Id == id) ? id : null, specialties,
+            await AppointmentAdjustments.AllowsSingleDurationAsync(database, ct),
+            await AppointmentAdjustments.SurchargeLimitAsync(database, ct));
     }
 
     [HttpGet("professionals")]
@@ -106,7 +108,13 @@ public sealed class BookingWorkspaceController(ViverAppDbContext database, Manag
             if (!await database.AppointmentServiceItems.AnyAsync(x => x.AppointmentId == id, ct))
                 catalogCharge = await database.AppointmentTypes.Where(x => x.Id == item.AppointmentTypeId).Select(x => x.RequiresPayment).SingleAsync(ct);
             item.RequiresPayment = PatientSchedulingService.ApplyBillingForm(request.BillingFormCode, catalogCharge);
-            if (!item.RequiresPayment) item.PaymentDeferred = false;
+            if (!item.RequiresPayment)
+            {
+                item.PaymentDeferred = false;
+                item.SurchargeKindCode = null;
+                item.SurchargeValue = 0;
+                item.SurchargeAmount = 0;
+            }
             if (!item.PaymentDeferred && item.ModalityCode == "online") item.PaymentLocationCode = "web";
             if (item.RequiresPayment)
             {
@@ -144,6 +152,7 @@ public sealed class BookingWorkspaceController(ViverAppDbContext database, Manag
                 requires_payment = {item.RequiresPayment}, payment_deferred = {item.PaymentDeferred},
                 payment_location_code = {item.PaymentLocationCode}, discount_percent = {item.DiscountPercent},
                 point_discount_amount = {item.PointDiscountAmount}, price_amount = {item.PriceAmount},
+                surcharge_kind_code = {item.SurchargeKindCode}, surcharge_value = {item.SurchargeValue}, surcharge_amount = {item.SurchargeAmount},
                 status_code = {item.StatusCode}, updated_at_utc = {now}, row_version = {item.RowVersion}
             WHERE id = {id} AND row_version = {request.RowVersion}", ct);
         if (updated != 1) throw new AdministratorRuleException(409, "O atendimento foi alterado. Atualize antes de salvar.");

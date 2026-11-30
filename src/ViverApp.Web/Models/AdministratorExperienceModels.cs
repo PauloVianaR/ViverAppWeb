@@ -32,7 +32,7 @@ public sealed record AdministratorChartSeries(string Name, string Color, IReadOn
     bool SecondaryAxis = false);
 public sealed record AdministratorSetting(string Key, string ValueJson, string? Description, DateTime UpdatedAtUtc, ulong RowVersion);
 public sealed record AdministratorPremiumPlan(uint Id, string Name, decimal AppointmentDiscountPercent, ushort? ValidityDays, bool IsActive, ulong RowVersion);
-public sealed record AdministratorUser(ulong Id, string FullName, string RoleCode, string StatusCode, string? Email, bool EmailVerified, string? PhoneE164, bool PhoneVerified, DateTime CreatedAtUtc, DateTime? LastLoginAtUtc, ulong RowVersion);
+public sealed record AdministratorUser(ulong Id, string FullName, string RoleCode, string StatusCode, string? Email, bool EmailVerified, string? PhoneE164, bool PhoneVerified, DateTime CreatedAtUtc, DateTime? LastLoginAtUtc, ulong RowVersion, string? DisplayName = null);
 public sealed record AdministratorClinic(string LegalName, string DisplayName, string? TaxId, string? Email, string? PhoneE164, string? PostalCode, string? Street, string? Number, string? Complement, string? District, string? City, string? StateCode, string TimezoneName, ulong RowVersion);
 public sealed record AdministratorService(uint Id, string Name, string? Description, string CategoryCode, string ModalityCode, ushort DurationMinutes, decimal PriceAmount, bool RequiresPayment, bool IsActive, ushort DisplayOrder, ulong RowVersion, bool CanDelete = false, uint SpecialtyId = 0, string SpecialtyName = "");
 public sealed record AppointmentTypeProfessional(ulong ProfessionalAccountId, string FullName, string RoleCode, string LicenseLabel, bool Linked);

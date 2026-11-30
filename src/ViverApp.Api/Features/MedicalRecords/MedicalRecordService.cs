@@ -79,7 +79,7 @@ public sealed class MedicalRecordService(
             .Select(x => new MedicalRecordTimelineEvent(
                 "appointment", x.ToStatusCode, AppointmentTitle(x.ToStatusCode), x.Reason,
                 x.OccurredAtUtc, x.AppointmentId, x.Appointment.AppointmentNumber,
-                x.ActorAccount == null ? null : x.ActorAccount.FullName,
+                x.ActorAccount == null ? null : ProfessionalDisplayName.Format(x.ActorAccount.FullName, x.ActorAccount.ProfessionalProfile == null ? null : x.ActorAccount.ProfessionalProfile.ProfessionalTitle),
                 x.ActorAccount == null ? null : x.ActorAccount.RoleCode, false))
             .ToArrayAsync(ct);
         var financial = await database.CashMovements.AsNoTracking()
@@ -88,7 +88,7 @@ public sealed class MedicalRecordService(
             .Select(x => new MedicalRecordTimelineEvent(
                 "financial", x.TypeCode, FinancialTitle(x.TypeCode), null,
                 x.OccurredAtUtc, x.AppointmentId, x.Appointment!.AppointmentNumber,
-                x.ResponsibleAccount == null ? null : x.ResponsibleAccount.FullName,
+                x.ResponsibleAccount == null ? null : ProfessionalDisplayName.Format(x.ResponsibleAccount.FullName, x.ResponsibleAccount.ProfessionalProfile == null ? null : x.ResponsibleAccount.ProfessionalProfile.ProfessionalTitle),
                 x.ResponsibleAccount == null ? null : x.ResponsibleAccount.RoleCode, false))
             .ToArrayAsync(ct);
         var clinical = await database.MedicalRecordVersions.AsNoTracking()
@@ -99,7 +99,7 @@ public sealed class MedicalRecordService(
                 IsClinicalProfessional(roleCode) ? (x.VersionNumber == 1 ? "Registro clínico finalizado" : "Registro clínico retificado") : "Registro restrito",
                 null, x.FinalizedAtUtc, x.MedicalRecordEntry.AppointmentId,
                 x.MedicalRecordEntry.Appointment.AppointmentNumber,
-                IsClinicalProfessional(roleCode) ? x.AuthorAccount.FullName : null,
+                IsClinicalProfessional(roleCode) ? ProfessionalDisplayName.Format(x.AuthorAccount.FullName, x.AuthorAccount.ProfessionalProfile == null ? null : x.AuthorAccount.ProfessionalProfile.ProfessionalTitle) : null,
                 IsClinicalProfessional(roleCode) ? x.AuthorAccount.RoleCode : null,
                 !IsClinicalProfessional(roleCode)))
             .ToArrayAsync(ct);
@@ -110,7 +110,7 @@ public sealed class MedicalRecordService(
                 "document", x.CategoryCode, IsClinicalProfessional(roleCode) ? "Documento clínico adicionado" : "Registro restrito",
                 null, x.CreatedAtUtc, x.AppointmentId,
                 x.Appointment == null ? null : x.Appointment.AppointmentNumber,
-                IsClinicalProfessional(roleCode) ? x.UploadedByAccount.FullName : null,
+                IsClinicalProfessional(roleCode) ? ProfessionalDisplayName.Format(x.UploadedByAccount.FullName, x.UploadedByAccount.ProfessionalProfile == null ? null : x.UploadedByAccount.ProfessionalProfile.ProfessionalTitle) : null,
                 IsClinicalProfessional(roleCode) ? x.UploadedByAccount.RoleCode : null,
                 !IsClinicalProfessional(roleCode)))
             .ToArrayAsync(ct);
@@ -227,7 +227,7 @@ public sealed class MedicalRecordService(
             : null;
         return new(appointment.Id, appointment.AppointmentNumber, appointment.StartsAtUtc,
             appointment.StatusCode, appointment.AppointmentServiceItems.Count > 0 ? string.Join(" + ", appointment.AppointmentServiceItems.OrderBy(s => s.Ordinal).Select(s => s.NameSnapshot)) : appointment.AppointmentType.Name,
-            appointment.ProfessionalAccount.Account.FullName, ophthalmology,
+            ProfessionalDisplayName.From(appointment.ProfessionalAccount), ophthalmology,
             ophthalmology ? null : report?.ClinicalSummary, report?.Recommendations, fields);
     }
 
@@ -260,7 +260,7 @@ public sealed class MedicalRecordService(
             result.Add(new(entry.Id, entry.AppointmentId, entry.Appointment.AppointmentNumber,
                 entry.Appointment.StartsAtUtc, current.Id, current.VersionNumber,
                 current.AuthorAccount.RoleCode,
-                current.AuthorAccount.FullName, License(current.AuthorAccount),
+                ProfessionalDisplayName.Format(current.AuthorAccount.FullName, current.AuthorAccount.ProfessionalProfile?.ProfessionalTitle), License(current.AuthorAccount),
                 current.FinalizedAtUtc, versions));
         }
         return result;
@@ -305,7 +305,7 @@ public sealed class MedicalRecordService(
                 ExpiresAtUtc = now.AddDays(30),
                 RowVersion = 1,
                 Appointment = appointment,
-                AuthorAccount = await database.Accounts.SingleAsync(x => x.Id == actorId, ct),
+                AuthorAccount = await database.Accounts.Include(x => x.ProfessionalProfile).SingleAsync(x => x.Id == actorId, ct),
             };
             Assign(draft, content);
             database.MedicalRecordDrafts.Add(draft);
@@ -319,7 +319,7 @@ public sealed class MedicalRecordService(
             draft.ExpiresAtUtc = now.AddDays(30);
             draft.RowVersion++;
             draft.Appointment = appointment;
-            draft.AuthorAccount = await database.Accounts.SingleAsync(x => x.Id == actorId, ct);
+            draft.AuthorAccount = await database.Accounts.Include(x => x.ProfessionalProfile).SingleAsync(x => x.Id == actorId, ct);
         }
         await SaveAsync(ct);
         await audit.WriteAsync("medical_record.draft_saved", actorId, "medical_record_draft", draft.Id.ToString(CultureInfo.InvariantCulture),
@@ -446,7 +446,7 @@ public sealed class MedicalRecordService(
             .Select(x => new MedicalRecordDocumentResponse(x.Id, x.PrivateDocument.OriginalFileName,
                 x.PrivateDocument.ContentType, x.PrivateDocument.SizeBytes, x.CategoryCode, x.AppointmentId,
                 x.Appointment == null ? null : x.Appointment.AppointmentNumber, x.MedicalRecordVersionId,
-                x.UploadedByAccount.FullName, x.CreatedAtUtc, x.RowVersion)).ToArrayAsync(ct);
+                ProfessionalDisplayName.Format(x.UploadedByAccount.FullName, x.UploadedByAccount.ProfessionalProfile == null ? null : x.UploadedByAccount.ProfessionalProfile.ProfessionalTitle), x.CreatedAtUtc, x.RowVersion)).ToArrayAsync(ct);
     }
 
     public async Task<MedicalRecordDocumentResponse> UploadAsync(
@@ -516,7 +516,7 @@ public sealed class MedicalRecordService(
         return await database.ClinicalAccessEvents.AsNoTracking()
             .Where(x => x.PatientAccountId == patientId)
             .OrderByDescending(x => x.OccurredAtUtc).Take(200)
-            .Select(x => new MedicalRecordAccessEventResponse(x.Id, x.ActorAccount.FullName, x.ActorRoleCode,
+            .Select(x => new MedicalRecordAccessEventResponse(x.Id, ProfessionalDisplayName.Format(x.ActorAccount.FullName, x.ActorAccount.ProfessionalProfile == null ? null : x.ActorAccount.ProfessionalProfile.ProfessionalTitle), x.ActorRoleCode,
                 x.ScopeCode, x.OutcomeCode, x.Purpose, x.OccurredAtUtc)).ToArrayAsync(ct);
     }
 
@@ -578,7 +578,7 @@ public sealed class MedicalRecordService(
         return entries.Select(x => new MedicalRecordEntryResponse(x.Id, x.AppointmentId, x.Appointment.AppointmentNumber,
             x.Appointment.StartsAtUtc, x.CurrentVersionId!.Value, x.CurrentVersion!.VersionNumber,
             x.CurrentVersion.AuthorAccount.RoleCode,
-            x.CurrentVersion.AuthorAccount.FullName, License(x.CurrentVersion.AuthorAccount), x.CurrentVersion.FinalizedAtUtc,
+            ProfessionalDisplayName.Format(x.CurrentVersion.AuthorAccount.FullName, x.CurrentVersion.AuthorAccount.ProfessionalProfile?.ProfessionalTitle), License(x.CurrentVersion.AuthorAccount), x.CurrentVersion.FinalizedAtUtc,
             new[] { MapVersionForLoadedEntry(x.CurrentVersion, x) })).ToArray();
     }
 
@@ -680,16 +680,16 @@ public sealed class MedicalRecordService(
 
     private static MedicalRecordDraftResponse MapDraft(MedicalRecordDraft x) => new(x.Id, x.AppointmentId,
         x.Appointment.AppointmentNumber, x.Appointment.StartsAtUtc, x.AuthorAccountId,
-        x.AuthorAccount.FullName, ToContent(x), x.UpdatedAtUtc, x.ExpiresAtUtc, x.RowVersion);
+        ProfessionalDisplayName.Format(x.AuthorAccount.FullName, x.AuthorAccount.ProfessionalProfile == null ? null : x.AuthorAccount.ProfessionalProfile.ProfessionalTitle), ToContent(x), x.UpdatedAtUtc, x.ExpiresAtUtc, x.RowVersion);
 
     private static MedicalRecordVersionResponse MapVersion(MedicalRecordVersion x, bool current) => new(x.Id,
         x.MedicalRecordEntryId, x.MedicalRecordEntry.AppointmentId, x.MedicalRecordEntry.Appointment.AppointmentNumber,
         x.VersionNumber, x.SupersedesVersionId, x.CorrectionReason, x.AuthorAccountId,
-        x.AuthorAccount.FullName, License(x.AuthorAccount), ToContent(x), x.FinalizedAtUtc, current);
+        ProfessionalDisplayName.Format(x.AuthorAccount.FullName, x.AuthorAccount.ProfessionalProfile?.ProfessionalTitle), License(x.AuthorAccount), ToContent(x), x.FinalizedAtUtc, current);
 
     private static MedicalRecordVersionResponse MapVersionForLoadedEntry(MedicalRecordVersion x, MedicalRecordEntry entry) => new(x.Id,
         entry.Id, entry.AppointmentId, entry.Appointment.AppointmentNumber, x.VersionNumber, x.SupersedesVersionId,
-        x.CorrectionReason, x.AuthorAccountId, x.AuthorAccount.FullName,
+        x.CorrectionReason, x.AuthorAccountId, ProfessionalDisplayName.Format(x.AuthorAccount.FullName, x.AuthorAccount.ProfessionalProfile == null ? null : x.AuthorAccount.ProfessionalProfile.ProfessionalTitle),
         License(x.AuthorAccount), ToContent(x), x.FinalizedAtUtc, true);
 
     private static MedicalRecordContent Normalize(MedicalRecordContent? value)

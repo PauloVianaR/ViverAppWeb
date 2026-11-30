@@ -58,7 +58,7 @@ public sealed class ManagerExperienceService(ViverAppDbContext database, UserMan
             .OrderBy(x => x.StartsAtUtc).ToArrayAsync(ct);
         var mapped = rows.Select(MapAppointment).ToArray();
         var sources = new ManagerHomeSources(rows.Select(x => x.AppointmentNumber).ToArray(),
-            rows.GroupBy(x => x.ProfessionalAccountId).Select(x => x.First().ProfessionalAccount.Account.FullName).OrderBy(x => x).ToArray(),
+            rows.GroupBy(x => x.ProfessionalAccountId).Select(x => ProfessionalDisplayName.From(x.First().ProfessionalAccount)).OrderBy(x => x).ToArray(),
             rows.Where(x => x.CurrentPayment?.StatusCode == "paid").Select(x => x.AppointmentNumber).ToArray(),
             rows.Where(x => x.RequiresPayment && x.CurrentPayment?.StatusCode != "paid").Select(x => x.AppointmentNumber).ToArray(),
             rows.Where(x => x.ModalityCode == "online").Select(x => x.AppointmentNumber).ToArray(),
@@ -93,7 +93,7 @@ public sealed class ManagerExperienceService(ViverAppDbContext database, UserMan
 
     public async Task<IReadOnlyList<ManagerDoctorOption>> DoctorsAsync(CancellationToken ct) =>
         await database.ProfessionalProfiles.AsNoTracking().Where(x => x.Account.StatusCode == "active")
-            .OrderBy(x => x.Account.FullName).Select(x => new ManagerDoctorOption(x.AccountId, x.Account.FullName,
+            .OrderBy(x => x.Account.FullName).Select(x => new ManagerDoctorOption(x.AccountId, ProfessionalDisplayName.Format(x.Account.FullName, x.ProfessionalTitle),
                 x.LicenseTypeCode + " " + x.LicenseStateCode + " " + x.LicenseNumber)).ToArrayAsync(ct);
 
     public async Task<IReadOnlyList<ManagerServiceOption>> ServicesAsync(CancellationToken ct) =>
@@ -504,7 +504,7 @@ public sealed class ManagerExperienceService(ViverAppDbContext database, UserMan
         .Include(x => x.CurrentPayment).Include(x => x.AppointmentReview).Include(x => x.MedicalReport).ThenInclude(x => x!.MedicalReportVersions)
         .Include(x => x.AppointmentDocuments).Include(x => x.InverseRescheduledFromAppointment).Include(x => x.AppointmentRescheduleHistories);
     private static ManagerAppointmentResponse MapAppointment(Appointment x) => new(x.Id, x.AppointmentNumber, x.PatientAccountId, x.PatientAccount.FullName, x.PatientAccount.PhoneE164,
-        x.ProfessionalAccountId, x.ProfessionalAccount.Account.FullName, x.AppointmentTypeId, x.AppointmentType.Name, x.AppointmentType.CategoryCode, x.StatusCode,
+        x.ProfessionalAccountId, ProfessionalDisplayName.From(x.ProfessionalAccount), x.AppointmentTypeId, x.AppointmentType.Name, x.AppointmentType.CategoryCode, x.StatusCode,
         x.ModalityCode, x.StartsAtUtc, x.EndsAtUtc, x.PriceAmount, x.BasePriceAmount ?? x.PriceAmount, x.DiscountPercent, x.RequiresPayment, x.PaymentLocationCode, x.PatientNotes, x.CancellationReason,
         x.RescheduledFromAppointmentId, x.InverseRescheduledFromAppointment?.Id, x.AppointmentReview?.Rating, x.AppointmentReview?.Comment,
         new(x.CurrentPayment?.Id, x.CurrentPayment?.StatusCode ?? "unpaid", x.CurrentPayment?.MethodCode, x.CurrentPayment?.PaidAtUtc,
@@ -525,6 +525,9 @@ public sealed class ManagerExperienceService(ViverAppDbContext database, UserMan
         PointDiscountKindCode = x.PointDiscountKindCode,
         PointDiscountValue = x.PointDiscountKindCode is null ? null : x.PointDiscountValue,
         PointDiscountAmount = x.PointDiscountAmount,
+        SurchargeKindCode = x.SurchargeKindCode,
+        SurchargeValue = x.SurchargeKindCode is null ? null : x.SurchargeValue,
+        SurchargeAmount = x.SurchargeAmount,
         PaymentDeferred = x.PaymentDeferred,
         PendingPayment = AppointmentPaymentPolicy.DeferredOutstanding(x),
     };

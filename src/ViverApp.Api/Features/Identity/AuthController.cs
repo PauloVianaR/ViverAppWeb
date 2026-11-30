@@ -446,11 +446,15 @@ public sealed class AuthController(
             return Unauthorized();
         }
 
+        var title = user.RoleCode is ViverAppRoles.Doctor or ViverAppRoles.Psychologist
+            ? await database.ProfessionalProfiles.AsNoTracking().Where(p => p.AccountId == user.Id)
+                .Select(p => p.ProfessionalTitle).SingleOrDefaultAsync(HttpContext.RequestAborted)
+            : null;
         return Ok(new CurrentAccountResponse(
             user.Id.ToString(),
             user.RoleCode,
             user.StatusCode,
-            user.FullName,
+            ProfessionalDisplayName.Format(user.FullName, title),
             user.EmailConfirmed,
             user.PhoneNumberConfirmed,
             User.HasClaim(ViverAppClaimTypes.MfaSatisfied, bool.TrueString),

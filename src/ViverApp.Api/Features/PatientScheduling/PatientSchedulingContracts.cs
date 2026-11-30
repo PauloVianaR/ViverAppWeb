@@ -79,6 +79,9 @@ public sealed record AppointmentResponse(
     public string? PointDiscountKindCode { get; init; }
     public decimal? PointDiscountValue { get; init; }
     public decimal PointDiscountAmount { get; init; }
+    public string? SurchargeKindCode { get; init; }
+    public decimal? SurchargeValue { get; init; }
+    public decimal SurchargeAmount { get; init; }
     public bool PaymentDeferred { get; init; }
 }
 
@@ -101,9 +104,16 @@ public sealed record DoctorAppointmentCreateRequest(
     TimeOnly LocalStartsAt,
     [param: StringLength(1000)] string? PatientNotes,
     IReadOnlyList<uint>? AdditionalAppointmentTypeIds = null,
-    [param: Range(5, 720)] int? DurationMinutes = null,
+    [param: Range(2, 720)] int? DurationMinutes = null,
     [param: RegularExpression("^(private|insurance)$")] string BillingFormCode = "private",
     [param: Range(1, int.MaxValue)] uint? SpecialtyId = null);
+
+[JsonUnmappedMemberHandling(JsonUnmappedMemberHandling.Disallow)]
+public sealed record AppointmentSurchargeRequest(
+    [param: Required, RegularExpression("^(percent|amount|none)$")] string KindCode,
+    [param: Range(typeof(decimal), "0", "99999999",
+        ParseLimitsInInvariantCulture = true, ConvertValueInInvariantCulture = true)] decimal Value,
+    [param: Range(1, long.MaxValue)] ulong RowVersion);
 
 [JsonUnmappedMemberHandling(JsonUnmappedMemberHandling.Disallow)]
 public sealed record AppointmentPointDiscountRequest(

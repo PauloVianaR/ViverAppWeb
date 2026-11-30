@@ -760,7 +760,7 @@ public sealed class ProfessionalsController(
         var links = account.ProfessionalProfile?.ProfessionalSpecialties.OrderBy(item => item.Specialty.Name).ToArray() ?? [];
         return new ProfessionalResponse(
             account.Id,
-            account.FullName,
+            ProfessionalDisplayName.Format(account.FullName, account.ProfessionalProfile?.ProfessionalTitle),
             account.RoleCode,
             account.StatusCode,
             account.Email,

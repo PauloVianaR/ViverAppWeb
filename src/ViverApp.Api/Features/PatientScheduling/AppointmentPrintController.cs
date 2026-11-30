@@ -1,3 +1,4 @@
+using ViverApp.Api.Features.Identity;
 using System.Globalization;
 using System.Security.Claims;
 using Microsoft.AspNetCore.Authorization;
@@ -18,6 +19,7 @@ public sealed record AppointmentPrintRow(ulong Number, string PatientName, strin
     string? Notes, string StatusCode)
 {
     public IReadOnlyList<string> CategoryCodes { get; init; } = [];
+    public decimal SurchargeAmount { get; init; }
 }
 public sealed record AppointmentPrintResponse(string ClinicName, string IssuedBy, DateTime LocalIssuedAt,
     string TimezoneName, string FilterDescription, IReadOnlyList<AppointmentPrintRow> Rows);
@@ -61,12 +63,13 @@ public sealed class AppointmentPrintService(ViverAppDbContext database, TimeProv
             rows = rows.Where(a => TimeOnly.FromDateTime(Local(a.StartsAtUtc, zone)) >= filter.StartTime
                 && TimeOnly.FromDateTime(Local(a.StartsAtUtc, zone)) < filter.EndTime).ToArray();
         var result = rows.Select(a => new AppointmentPrintRow(a.AppointmentNumber, a.PatientAccount.FullName,
-            a.ProfessionalAccount.Account.FullName,
+            ProfessionalDisplayName.From(a.ProfessionalAccount),
             a.AppointmentServiceItems.Count > 0 ? string.Join(" + ", a.AppointmentServiceItems.OrderBy(s => s.Ordinal).Select(s => s.NameSnapshot)) : a.AppointmentType.Name,
             a.AppointmentType.CategoryCode, a.Specialty?.Name ?? "Não informada", Local(a.StartsAtUtc, zone),
             a.BillingFormCode, a.BasePriceAmount ?? a.PriceAmount, a.PriceAmount, a.RequiresPayment,
             a.CurrentPayment?.StatusCode == "paid", a.PaymentDeferred, a.PatientNotes, a.StatusCode)
         {
+            SurchargeAmount = a.SurchargeAmount,
             CategoryCodes = AppointmentCategoryPolicy.Categories(a.AppointmentServiceItems.Select(s => s.CategoryCode), a.AppointmentType.CategoryCode),
         }).ToArray();
         await audit.WriteAsync("appointments.list_printed", actor, "appointments", "filtered",

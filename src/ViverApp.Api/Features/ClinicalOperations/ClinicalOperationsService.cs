@@ -37,8 +37,8 @@ public sealed class ClinicalOperationsService(
             .OrderBy(item => item.Account.FullName)
             .Select(item => new ClinicalDoctorOptionResponse(
                 item.AccountId,
-                item.Account.FullName,
-                $"CRM {item.LicenseStateCode} {item.LicenseNumber}"))
+                ProfessionalDisplayName.Format(item.Account.FullName, item.ProfessionalTitle),
+                $"{item.LicenseTypeCode} {item.LicenseStateCode} {item.LicenseNumber}"))
             .ToArrayAsync(cancellationToken);
         return new ClinicalContextResponse(actorId, roleCode, actor.FullName, doctors);
     }
@@ -530,7 +530,7 @@ public sealed class ClinicalOperationsService(
             cancellationToken);
         return new PatientMedicalReportResponse(
             appointment.Id,
-            appointment.ProfessionalAccount.Account.FullName,
+            ProfessionalDisplayName.From(appointment.ProfessionalAccount),
             appointment.AppointmentType.Name,
             appointment.StartsAtUtc,
             report.ClinicalSummary,
@@ -574,7 +574,7 @@ public sealed class ClinicalOperationsService(
             appointment.PatientAccount.Email,
             appointment.PatientAccount.PhoneE164,
             appointment.ProfessionalAccountId,
-            appointment.ProfessionalAccount.Account.FullName,
+            ProfessionalDisplayName.From(appointment.ProfessionalAccount),
             appointment.AppointmentType.Name,
             appointment.StatusCode,
             appointment.ModalityCode,

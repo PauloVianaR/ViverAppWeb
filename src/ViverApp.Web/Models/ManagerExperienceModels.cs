@@ -25,7 +25,8 @@ public sealed record ManagerAppointmentCreate(
     [property: JsonPropertyName("patientNotes")] string? PatientNotes,
     IReadOnlyList<uint>? AdditionalAppointmentTypeIds = null,
     string? PointDiscountKindCode = null, decimal? PointDiscountValue = null,
-    int? DurationMinutes = null, string BillingFormCode = "private", uint? SpecialtyId = null, bool PayLater = false);
+    int? DurationMinutes = null, string BillingFormCode = "private", uint? SpecialtyId = null, bool PayLater = false,
+    string? SurchargeKindCode = null, decimal? SurchargeValue = null);
 public sealed record ManagerReportMetadata(bool Exists, string? StatusCode, uint VersionCount, DateTime? PublishedAtUtc);
 public sealed record ManagerPaymentMetadata(ulong? Id, string StatusCode, string? MethodCode, DateTime? PaidAtUtc,
     string? CardLastFour, string? AuthorizationReference, ulong RowVersion);
@@ -43,6 +44,9 @@ public sealed record ManagerAppointment(ulong Id, ulong AppointmentNumber, ulong
     public string? PointDiscountKindCode { get; init; }
     public decimal? PointDiscountValue { get; init; }
     public decimal PointDiscountAmount { get; init; }
+    public string? SurchargeKindCode { get; init; }
+    public decimal? SurchargeValue { get; init; }
+    public decimal SurchargeAmount { get; init; }
     public bool PaymentDeferred { get; init; }
     public bool CanMarkNoShow { get; init; }
     public bool PendingPayment { get; init; }
