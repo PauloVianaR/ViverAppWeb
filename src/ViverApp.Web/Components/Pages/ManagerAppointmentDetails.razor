@@ -11,7 +11,7 @@ else if(Item is not null){<AppointmentWorkspace PatientId="@((long)Item.PatientA
     <button class="button button--secondary" @onclick="ShowSurcharge"><AppIcon Name="card" /> @(Item.SurchargeKindCode is null ? "Aplicar acréscimo" : "Alterar acréscimo")</button>
 }
 @if (Capabilities?.AppointmentProceduresEnabled == true && Item.StatusCode is not ("completed" or "canceled")) { <AppointmentProcedureAction @key="Id" AppointmentId="Id" ApiPrefix="api/v1/manager" Module="Module" Disabled="Busy" AppointmentPaid='@(Item.Payment.StatusCode == "paid")' Saved="Load" /> }
-@if(Item.CanCancelPayment){<button class="button button--danger" @onclick='()=>Open("manager-reversal")'><AppIcon Name="card" /> @(Item.StatusCode=="no_show"?"Estornar valor ao paciente":"Cancelar pagamento")</button>}@if(Item.CanConfirmPayment){<button class="button" @onclick='()=>Open("manager-payment")'><AppIcon Name="card" /> Confirmar pagamento</button>}</div></section>
+@if(Item.CanCancelPayment){<button class="button button--danger" @onclick="ShowReversal"><AppIcon Name="card" /> @(Item.StatusCode=="no_show"?"Estornar valor ao paciente":"Cancelar pagamento")</button>}@if(Item.CanConfirmPayment){<button class="button" @onclick='()=>Open("manager-payment")'><AppIcon Name="card" /> Confirmar pagamento</button>}</div></section>
 <details class="appointment-detail-extra"><summary>Serviços e financeiro</summary><section class="surface patient-panel patient-section"><h2>Serviços e financeiro</h2><ul>@foreach(var service in Item.Services){<li>@service.Name · @service.DurationMinutes min · @(service.RequiresPayment?Money(service.BasePriceAmount):"Sem cobrança")</li>}</ul>@if(!Item.RequiresPayment){<p class="notice notice--success">Este atendimento não possui cobrança nem pagamento pendente.</p>}<dl class="patient-facts"><div><dt>Estado</dt><dd>@(Item.RequiresPayment ? Status(Item.Payment.StatusCode) : "Sem cobrança")</dd></div><div><dt>Valor base</dt><dd>@Money(Item.BasePriceAmount)</dd></div>@if(Item.DiscountPercent>0){<div><dt>Premium</dt><dd>@Item.DiscountPercent.ToString("0.##")%</dd></div>}@if(Item.PointDiscountAmount>0){<div><dt>Desconto pontual</dt><dd>-@Money(Item.PointDiscountAmount) (@(Item.PointDiscountKindCode=="percent"?$"{Item.PointDiscountValue:0.##}%":"valor em reais"))</dd></div>}@if (Item.SurchargeAmount > 0) { <div><dt>Acréscimo</dt><dd>+@Money(Item.SurchargeAmount)</dd></div> }<div><dt>Valor final</dt><dd><strong>@Money(Item.PriceAmount)</strong></dd></div>@if(Item.RequiresPayment){<div><dt>Forma</dt><dd>@Method(Item.Payment.MethodCode)</dd></div><div><dt>Pago em</dt><dd>@(Item.Payment.PaidAtUtc?.ToLocalTime().ToString("dd/MM/yyyy HH:mm")??"—")</dd></div>}</dl>@if(Item.RequiresPayment && Item.Payment.CardLastFour is not null){<p>Cartão final <strong>@Item.Payment.CardLastFour</strong> · autorização @Item.Payment.AuthorizationReference</p>}</section></details>
 
 <details class="appointment-report-expander"><summary>Laudo e anexos do atendimento</summary><AppointmentReportEditor @key="Id" AppointmentId="Id" RefreshVersion="Item.RowVersion" Saved="Load" Embedded="true" /><AppointmentAttachments @key='@($"{Id}-attachments")' AppointmentId="Id" CanUpload='@(Item.StatusCode is "confirmed" or "arrived" or "in_progress" or "completed")' /></details>
@@ -34,7 +34,37 @@ else if(Item is not null){<AppointmentWorkspace PatientId="@((long)Item.PatientA
 </dialog>
 <dialog id="manager-point-discount" class="patient-dialog"><h2>Desconto pontual</h2><p>Limite: @Capabilities?.PointDiscountMaxPercent.ToString("0.##")% do valor após o Premium. O desconto só pode ser concedido antes do pagamento.</p><div class="field"><label for="manager-discount-kind">Tipo</label><select id="manager-discount-kind" @bind="PointKind"><option value="percent">Porcentagem</option><option value="amount">Reais</option></select></div><div class="field"><label for="manager-discount-value">Valor</label><input id="manager-discount-value" type="number" min="0" step="0.01" @bind="PointValue" @bind:event="oninput" /><small>Informe 0 para remover o desconto pontual.</small></div><div class="patient-actions"><button class="button" @onclick="ApplyPointDiscount">Salvar desconto</button><button class="button button--secondary" @onclick='()=>Close("manager-point-discount")'>Voltar</button></div></dialog>
 <dialog id="manager-complete" class="patient-dialog"><h2>Finalizar atendimento?</h2><p>O atendimento será marcado como concluído. O Gestor não poderá reabri-lo; somente o Administrador possui essa permissão.</p><div class="patient-actions"><button class="button" @onclick="Complete">Confirmar finalização</button><button class="button button--secondary" @onclick='()=>Close("manager-complete")'>Voltar</button></div></dialog>
-<dialog id="manager-reversal" class="patient-dialog"><h2>@(Item.StatusCode=="no_show"?"Estornar valor ao paciente":"Cancelar pagamento")</h2><p>O recebimento original será preservado e uma saída vinculada será registrada somente no caixa do dia em que o estorno for realizado. @(Item.PaymentDeferred?"Pagar Depois permanece autorizado: o estado clínico será preservado e o valor voltará a ficar pendente.":Item.StatusCode=="no_show"?"O atendimento permanecerá como não compareceu.":"O atendimento voltará para Aguardando Pagamento e poderá receber outro pagamento.")</p><div class="field"><label for="manager-reversal-reason">Motivo</label><textarea id="manager-reversal-reason" minlength="5" maxlength="500" @bind="ReversalReason"></textarea></div><div class="patient-actions"><button class="button button--danger" @onclick="ReversePayment">@(Item.StatusCode=="no_show"?"Confirmar estorno":"Confirmar cancelamento do pagamento")</button><button class="button button--secondary" @onclick='()=>Close("manager-reversal")'>Voltar</button></div></dialog>}
+<dialog id="manager-reversal" class="patient-dialog">
+    <h2>@(Item.StatusCode == "no_show" ? "Estornar valor ao paciente" : "Cancelar pagamento")</h2>
+    <p>O recebimento original será preservado. O caixa de hoje registrará uma saída vinculada.</p>
+    @if (Item.ProcedurePayments.Count > 0)
+    {
+        <p>Serão removidos apenas os procedimentos vinculados ao pagamento selecionado. O estado do atendimento será preservado.</p>
+        <div class="field">
+            <label for="manager-reversal-payment">Pagamento a cancelar</label>
+            <select id="manager-reversal-payment" @bind="ReversalPaymentId">
+                @foreach (var receipt in Item.ProcedurePayments)
+                {
+                    <option value="@receipt.Id">#@receipt.Id · @Money(receipt.Amount) · @receipt.Services</option>
+                }
+            </select>
+        </div>
+    }
+    else
+    {
+        <p>@(Item.PaymentDeferred ? "Pagar Depois permanece autorizado e o valor voltará a ficar pendente."
+            : Item.StatusCode == "no_show" ? "O atendimento permanecerá como não compareceu."
+            : "O atendimento voltará para Aguardando Pagamento.")</p>
+    }
+    <div class="field">
+        <label for="manager-reversal-reason">Motivo</label>
+        <textarea id="manager-reversal-reason" minlength="5" maxlength="500" @bind="ReversalReason"></textarea>
+    </div>
+    <div class="patient-actions">
+        <button class="button button--danger" disabled="@Busy" @onclick="ReversePayment">@(Item.StatusCode == "no_show" ? "Confirmar estorno" : "Confirmar cancelamento do pagamento")</button>
+        <button class="button button--secondary" @onclick='()=>Close("manager-reversal")'>Voltar</button>
+    </div>
+</dialog>}
 @inject AppointmentNavigationStore AgendaContext
 
 @code { [SupplyParameterFromQuery(Name="returnTo")]public string? ReturnQuery{get;set;}
@@ -72,7 +102,39 @@ private Task SaveSurcharge() => Run(async () =>
     Notice = SurchargeValue == 0 ? "Acréscimo removido." : "Acréscimo registrado.";
 });
 private Task ApplyPointDiscount()=>Run(async()=>{await Request<WebAppointment>($"api/v1/manager/appointments/{Id}/point-discount","POST",new{kindCode=PointValue==0?"none":PointKind,value=PointValue,rowVersion=Item!.RowVersion});await Close("manager-point-discount");await Load();PaymentRows=[new PaymentPortionEditor{Amount=Item!.PriceAmount}];Notice=PointValue==0?"Desconto pontual removido.":"Desconto pontual registrado no atendimento.";});
-private Task ReversePayment()=>Run(async()=>{var wasNoShow=Item!.StatusCode=="no_show";var deferred=Item.PaymentDeferred;await Request<PaymentReversalResult>($"api/v1/management/cash/payments/{Item.Payment.Id}/reversal","POST",new{rowVersion=Item.Payment.RowVersion,reason=ReversalReason},Guid.NewGuid().ToString("N"));await Close("manager-reversal");await Load();Notice=deferred?"Pagamento cancelado. O estado clínico foi preservado e o valor voltou a ficar pendente.":wasNoShow?"Valor estornado e saída registrada no caixa de hoje. O atendimento permanece como não compareceu.":"Pagamento cancelado; o atendimento voltou para Aguardando Pagamento e já aceita um novo pagamento.";});
+
+private ulong? ReversalPaymentId;
+
+private Task ShowReversal()
+{
+    ReversalPaymentId = Item!.Payment.Id;
+    ReversalReason = "";
+    return Open("manager-reversal");
+}
+
+private Task ReversePayment() => Run(async () =>
+{
+    var selected = Item!.ProcedurePayments.SingleOrDefault(x => x.Id == ReversalPaymentId);
+    if (Item.ProcedurePayments.Count > 0 && selected is null)
+    {
+        Notice = "Selecione o pagamento que deseja cancelar.";
+        NoticeError = true;
+        return;
+    }
+    var appointmentStatus = Item.StatusCode;
+    var deferred = Item.PaymentDeferred;
+    var paymentId = selected?.Id ?? Item.Payment.Id;
+    var rowVersion = selected?.RowVersion ?? Item.Payment.RowVersion;
+    await Request<PaymentReversalResult>($"api/v1/management/cash/payments/{paymentId}/reversal", "POST",
+        new { rowVersion, reason = ReversalReason }, Guid.NewGuid().ToString("N"));
+    await Close("manager-reversal");
+    await Load();
+    Notice = selected is not null ? "Pagamento cancelado. Os procedimentos vinculados foram removidos."
+        : deferred ? "Pagamento cancelado. O estado clínico foi preservado e o valor voltou a ficar pendente."
+        : appointmentStatus == "no_show" ? "Valor estornado e saída registrada no caixa de hoje. O atendimento permanece como não compareceu."
+        : "Pagamento cancelado. O atendimento voltou para Aguardando Pagamento.";
+});
+
 private Task Complete()=>Run(async()=>{await Request<object>($"api/v1/manager/appointments/{Id}/complete","POST",new{rowVersion=Item!.RowVersion});await Close("manager-complete");await Load();Notice="Atendimento finalizado. Somente o Administrador poderá reabri-lo.";});
 private Task RegisterArrival()=>Run(async()=>{await Request<object>($"api/v1/manager/appointments/{Id}/arrival","POST",new{rowVersion=Item!.RowVersion});await Load();Notice=$"Chegada registrada. Senha {Item!.ArrivalQueueNumber}.";});
 private Task CancelArrival()=>Run(async()=>{await Request<object>($"api/v1/manager/appointments/{Id}/arrival/cancel","POST",new{rowVersion=Item!.RowVersion,reason=ArrivalCancelReason});await Close("manager-arrival-cancel");ArrivalCancelReason="";await Load();Notice="Chegada cancelada com motivo registrado. O atendimento voltou para confirmado.";});}

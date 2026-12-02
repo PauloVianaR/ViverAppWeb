@@ -311,14 +311,15 @@ public sealed class CashManagementService(
         var payment = await database.Payments.FromSqlInterpolated($"SELECT * FROM payments WHERE id={paymentId} FOR UPDATE")
             .SingleAsync(cancellationToken);
         if (payment.RowVersion != request.RowVersion) throw Conflict("O pagamento foi alterado por outra sessão.");
-        if (appointment.CurrentPaymentId != payment.Id || payment.StatusCode != "paid")
+        var standalone = payment.IsSupplemental && payment.AppointmentRequiresPayment is null;
+        if ((!standalone && appointment.CurrentPaymentId != payment.Id) || payment.StatusCode != "paid")
             throw Conflict("Somente o pagamento quitado atual pode ser cancelado.");
         if (appointment.StatusCode is not ("confirmed" or "arrived" or "no_show"))
             throw Conflict("O pagamento só pode ser cancelado em atendimento confirmado, com chegada registrada ou marcado como não compareceu.");
         var operationalDate = await OperationalDateAsync(clock.GetUtcNow().UtcDateTime, cancellationToken);
         if (await IsClosedAsync(operationalDate, cancellationToken))
             throw Conflict("O caixa de hoje está fechado. Reabra-o antes de cancelar um pagamento.");
-        var supplements = await database.Payments.Where(item => item.AppointmentId == appointmentId
+        Payment[] supplements = standalone ? [] : await database.Payments.Where(item => item.AppointmentId == appointmentId
             && item.IsSupplemental && item.StatusCode == "paid").OrderBy(item => item.Id).ToArrayAsync(cancellationToken);
         var paidPayments = new[] { payment }.Concat(supplements).ToArray();
         var paidIds = paidPayments.Select(item => item.Id).ToArray();
@@ -359,7 +360,11 @@ public sealed class CashManagementService(
         }
 
         var previousAppointmentStatus = appointment.StatusCode;
-        if (!appointment.PaymentDeferred && previousAppointmentStatus is "confirmed" or "arrived")
+        if (standalone)
+        {
+            await RemovePaidProceduresAsync(appointment, payment, now, cancellationToken);
+        }
+        else if (!appointment.PaymentDeferred && previousAppointmentStatus is "confirmed" or "arrived")
         {
             appointment.StatusCode = "pending";
             appointment.ArrivedAtUtc = null;
@@ -386,7 +391,7 @@ public sealed class CashManagementService(
                     .SetProperty(item => item.RowVersion, item => item.RowVersion + 1), cancellationToken);
         }
 
-        if (appointment.PaymentDeferred) { appointment.UpdatedAtUtc = now; appointment.RowVersion++; }
+        if (!standalone && appointment.PaymentDeferred) { appointment.UpdatedAtUtc = now; appointment.RowVersion++; }
         RecordReversalLedger(payment, reversal, originals[payment.Id], appointment, actor, reason, previousAppointmentStatus, operationalDate, now);
         foreach (var item in complementaryReversals)
             RecordReversalLedger(item.Payment, item.Reversal, originals[item.Payment.Id], appointment, actor, reason, previousAppointmentStatus, operationalDate, now);
@@ -401,6 +406,32 @@ public sealed class CashManagementService(
                 ["newAppointmentStatus"] = appointment.StatusCode
             }, cancellationToken);
         return MapReversal(reversal, appointment.StatusCode);
+    }
+
+    private async Task RemovePaidProceduresAsync(Appointment appointment, Payment payment, DateTime now, CancellationToken ct)
+    {
+        var items = database.AppointmentServiceItems.Where(x => x.AppointmentId == appointment.Id
+            && x.SupplementalPaymentId == payment.Id && x.IsAddedAfterBooking && x.RequiresPayment
+            && x.AppointmentTypeId != appointment.AppointmentTypeId);
+        var prices = await items.Select(x => x.BasePriceAmount).ToArrayAsync(ct);
+        var remainingPayments = await database.Payments.AsNoTracking().Where(x => x.AppointmentId == appointment.Id
+            && x.Id != payment.Id && x.IsSupplemental && x.AppointmentRequiresPayment == null && x.StatusCode == "paid")
+            .OrderByDescending(x => x.Id).Select(x => new { x.Id, x.Amount }).ToArrayAsync(ct);
+        var nextPayment = remainingPayments.FirstOrDefault()?.Id;
+        var total = remainingPayments.Sum(x => x.Amount);
+        var basePrice = (appointment.BasePriceAmount ?? appointment.PriceAmount) - prices.Sum();
+        if (prices.Length == 0 || basePrice < 0 || appointment.PriceAmount != payment.Amount + total
+            || (nextPayment is null && basePrice != 0))
+            throw Conflict("Os procedimentos vinculados ao pagamento não puderam ser conferidos.");
+
+        await items.ExecuteDeleteAsync(ct);
+        var updated = await database.Database.ExecuteSqlInterpolatedAsync($@"UPDATE appointments SET
+            requires_payment={nextPayment.HasValue}, base_price_amount={basePrice}, price_amount={total},
+            current_payment_id={nextPayment}, payment_deferred=0,
+            discount_percent={(nextPayment.HasValue ? appointment.DiscountPercent : 0)},
+            updated_at_utc={now}, row_version=row_version+1
+            WHERE id={appointment.Id} AND row_version={appointment.RowVersion}", ct);
+        if (updated != 1) throw Conflict("O atendimento foi alterado por outra sessão.");
     }
 
     private PaymentReversal CreateReversal(Payment payment, string key, ulong actor, string reason, DateTime now)

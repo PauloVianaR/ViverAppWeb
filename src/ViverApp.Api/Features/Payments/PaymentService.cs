@@ -76,6 +76,11 @@ public sealed class PaymentService(
         {
             throw Conflict("Este atendimento não possui cobrança.");
         }
+        if (await database.Payments.AnyAsync(x => x.Id == appointment.CurrentPaymentId && x.IsSupplemental
+            && x.StatusCode == "paid", cancellationToken))
+        {
+            throw Conflict("Os procedimentos deste atendimento já foram pagos.");
+        }
 
         var now = timeProvider.GetUtcNow().UtcDateTime;
         if (appointment.StartsAtUtc <= now || appointment.PriceAmount <= 0 || appointment.CurrencyCode != "BRL")

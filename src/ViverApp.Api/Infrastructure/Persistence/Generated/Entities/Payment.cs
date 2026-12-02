@@ -9,7 +9,7 @@ public partial class Payment
 
     public ulong AppointmentId { get; set; }
 
-    public bool AppointmentRequiresPayment { get; set; }
+    public bool? AppointmentRequiresPayment { get; set; }
 
     public ulong? SupersedesPaymentId { get; set; }
 
@@ -79,9 +79,11 @@ public partial class Payment
 
     public virtual Appointment? Appointment { get; set; }
 
-    public virtual Appointment Appointment1 { get; set; } = null!;
+    public virtual Appointment? Appointment1 { get; set; }
 
     public virtual Appointment AppointmentNavigation { get; set; } = null!;
+
+    public virtual ICollection<AppointmentServiceItem> AppointmentServiceItems { get; set; } = new List<AppointmentServiceItem>();
 
     public virtual ICollection<CashMovement> CashMovements { get; set; } = new List<CashMovement>();
 

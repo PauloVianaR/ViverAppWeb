@@ -30,6 +30,7 @@ public sealed record ManagerAppointmentCreate(
 public sealed record ManagerReportMetadata(bool Exists, string? StatusCode, uint VersionCount, DateTime? PublishedAtUtc);
 public sealed record ManagerPaymentMetadata(ulong? Id, string StatusCode, string? MethodCode, DateTime? PaidAtUtc,
     string? CardLastFour, string? AuthorizationReference, ulong RowVersion);
+public sealed record ManagerProcedurePayment(ulong Id, ulong RowVersion, string? Services, decimal Amount);
 public sealed record ManagerAppointment(ulong Id, ulong AppointmentNumber, ulong PatientAccountId, string PatientName, string? PatientPhone,
     ulong ProfessionalAccountId, string DoctorName, uint AppointmentTypeId, string Service, string CategoryCode, string StatusCode,
     string ModalityCode, DateTime StartsAtUtc, DateTime EndsAtUtc, decimal PriceAmount, decimal BasePriceAmount, decimal DiscountPercent, bool RequiresPayment,
@@ -41,6 +42,7 @@ public sealed record ManagerAppointment(ulong Id, ulong AppointmentNumber, ulong
     bool CanReopen, bool CanCancelPayment, bool CanConfirmPayment, ulong RowVersion)
 {
     public IReadOnlyList<WebAppointmentService> Services { get; init; } = [];
+    public IReadOnlyList<ManagerProcedurePayment> ProcedurePayments { get; init; } = [];
     public string? PointDiscountKindCode { get; init; }
     public decimal? PointDiscountValue { get; init; }
     public decimal PointDiscountAmount { get; init; }

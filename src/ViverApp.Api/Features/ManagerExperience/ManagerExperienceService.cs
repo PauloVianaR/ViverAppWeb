@@ -170,6 +170,12 @@ public sealed class ManagerExperienceService(ViverAppDbContext database, UserMan
         var item = await AppointmentQuery().SingleOrDefaultAsync(x => x.Id == id, ct) ?? throw Missing();
         return MapAppointment(item) with
         {
+            ProcedurePayments = item.CurrentPayment is { IsSupplemental: true, AppointmentRequiresPayment: null }
+                ? await database.Payments.AsNoTracking().Where(x => x.AppointmentId == id && x.IsSupplemental
+                    && x.AppointmentRequiresPayment == null && x.StatusCode == "paid")
+                    .OrderByDescending(x => x.Id)
+                    .Select(x => new ManagerProcedurePayment(x.Id, x.RowVersion, x.SupplementalServices, x.Amount)).ToArrayAsync(ct)
+                : [],
             CanMarkNoShow = AppointmentNoShowPolicy.CanMark(item.StatusCode, item.StartsAtUtc, clock.GetUtcNow().UtcDateTime,
                 await AppointmentNoShowPolicy.AllowsPendingAsync(database, ct))
         };
@@ -463,6 +469,8 @@ public sealed class ManagerExperienceService(ViverAppDbContext database, UserMan
         if (!appointment.PaymentDeferred && appointment.StatusCode is not ("pending" or "confirmed")) throw Conflict("O atendimento não aceita confirmação de pagamento.");
         if (!appointment.RequiresPayment) throw Conflict("Este atendimento não possui cobrança.");
         if (appointment.PriceAmount <= 0) throw Conflict("O valor do recebimento deve ser maior que zero.");
+        if (await database.Payments.AnyAsync(x => x.Id == appointment.CurrentPaymentId && x.IsSupplemental
+            && x.StatusCode == "paid", ct)) throw Conflict("O pagamento já foi confirmado.");
         if (request.Allocations is { Count: > 0 })
         {
             if (allocations.Any(portion => portion.Amount <= 0) || allocations.Sum(portion => portion.Amount) != appointment.PriceAmount)

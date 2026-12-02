@@ -25,7 +25,11 @@ public partial class AppointmentServiceItem
 
     public bool IsAddedAfterBooking { get; set; }
 
+    public ulong? SupplementalPaymentId { get; set; }
+
     public virtual Appointment Appointment { get; set; } = null!;
 
     public virtual AppointmentType AppointmentType { get; set; } = null!;
+
+    public virtual Payment? SupplementalPayment { get; set; }
 }

@@ -1036,6 +1036,8 @@ public partial class ViverAppDbContext : DbContext
 
             entity.ToTable("appointment_service_items");
 
+            entity.HasIndex(e => e.SupplementalPaymentId, "ix_appointment_service_items_supplemental");
+
             entity.HasIndex(e => e.AppointmentTypeId, "ix_appointment_service_items_type");
 
             entity.HasIndex(e => new { e.AppointmentId, e.Ordinal }, "ux_appointment_service_items_order").IsUnique();
@@ -1058,6 +1060,7 @@ public partial class ViverAppDbContext : DbContext
                 .HasColumnName("name_snapshot");
             entity.Property(e => e.Ordinal).HasColumnName("ordinal");
             entity.Property(e => e.RequiresPayment).HasColumnName("requires_payment");
+            entity.Property(e => e.SupplementalPaymentId).HasColumnName("supplemental_payment_id");
 
             entity.HasOne(d => d.Appointment).WithMany(p => p.AppointmentServiceItems)
                 .HasForeignKey(d => d.AppointmentId)
@@ -1068,6 +1071,11 @@ public partial class ViverAppDbContext : DbContext
                 .HasForeignKey(d => d.AppointmentTypeId)
                 .OnDelete(DeleteBehavior.Restrict)
                 .HasConstraintName("fk_appointment_service_items_type");
+
+            entity.HasOne(d => d.SupplementalPayment).WithMany(p => p.AppointmentServiceItems)
+                .HasForeignKey(d => d.SupplementalPaymentId)
+                .OnDelete(DeleteBehavior.Restrict)
+                .HasConstraintName("fk_appointment_service_items_supplemental");
         });
 
         modelBuilder.Entity<AppointmentStatusHistory>(entity =>

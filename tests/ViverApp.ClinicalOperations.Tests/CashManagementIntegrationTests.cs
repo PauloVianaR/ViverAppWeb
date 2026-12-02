@@ -812,10 +812,24 @@ public sealed class CashManagementIntegrationTests
     [Fact]
     public async Task AdditionalProceduresPreserveDurationAndRecordEachSupplementInCash()
     {
-        var configuration = new ConfigurationBuilder().AddUserSecrets<CashManagementIntegrationTests>().Build();
+        var configuration = new ConfigurationBuilder().AddUserSecrets<CashManagementIntegrationTests>()
+            .AddEnvironmentVariables("VIVER_CASH_TEST_").Build();
         await using var database = CreateContext(configuration);
         await using var transaction = await database.Database.BeginTransactionAsync();
         var now = new DateTime(2099, 7, 20, 15, 0, 0, DateTimeKind.Utc);
+        if (!await database.Clinics.AnyAsync())
+        {
+            database.Clinics.Add(new Clinic
+            {
+                SingletonId = 1,
+                LegalName = "Clínica sintética",
+                DisplayName = "Clínica sintética",
+                TimezoneName = "America/Sao_Paulo",
+                CreatedAtUtc = now,
+                UpdatedAtUtc = now,
+                RowVersion = 1,
+            });
+        }
         var actor = Account($"manager-{Guid.NewGuid():N}@phase37.example.test", "manager", "QA Gestão Procedimentos");
         var patient = Account($"patient-{Guid.NewGuid():N}@phase37.example.test", "patient", "QA Paciente Procedimentos");
         var doctor = Account($"doctor-{Guid.NewGuid():N}@phase37.example.test", "doctor", "QA Médico Procedimentos");
@@ -1023,6 +1037,92 @@ public sealed class CashManagementIntegrationTests
         Assert.Equal("confirmed", updatedInsurance.StatusCode);
         Assert.Equal(insurance.EndsAtUtc, updatedInsurance.EndsAtUtc);
 
+        var freeBase = Service("consultation", 0, specialty);
+        freeBase.RequiresPayment = false;
+        var freeExtra = Service("procedure", 0, specialty);
+        freeExtra.RequiresPayment = false;
+        database.AppointmentTypes.AddRange(freeBase, freeExtra);
+        await database.SaveChangesAsync();
+        var followUp = new Appointment
+        {
+            AppointmentNumber = BitConverter.ToUInt64(Guid.NewGuid().ToByteArray()) | (1UL << 63),
+            PatientAccountId = patient.Id,
+            ProfessionalAccountId = doctor.Id,
+            CreatedByAccountId = actorId,
+            AppointmentTypeId = freeBase.Id,
+            SpecialtyId = specialty,
+            StatusCode = "confirmed",
+            BillingFormCode = "private",
+            ModalityCode = "in_person",
+            PaymentLocationCode = "clinic",
+            CurrencyCode = "BRL",
+            StartsAtUtc = now.AddHours(3),
+            EndsAtUtc = now.AddHours(3).AddMinutes(10),
+            CreatedAtUtc = now,
+            UpdatedAtUtc = now,
+            RowVersion = 1,
+        };
+        database.Appointments.Add(followUp);
+        await database.SaveChangesAsync();
+        database.ChangeTracker.Clear();
+        Task<Appointment> ReadFollowUp() => database.Appointments.AsNoTracking().Include(x => x.CurrentPayment)
+            .Include(x => x.AppointmentServiceItems).SingleAsync(x => x.Id == followUp.Id);
+
+        var followUpQuote = await procedures.QuoteAsync(actorId, followUp.Id, new([paidExtraA.Id, freeExtra.Id], 1), default);
+        Assert.True(followUpQuote.DueNow > 0);
+        Assert.Equal(followUpQuote.Total, followUpQuote.DueNow);
+        await Assert.ThrowsAsync<ManagerRuleException>(() => procedures.AddAsync(actorId, followUp.Id, Key(),
+            new([paidExtraA.Id, freeExtra.Id], 1), default));
+        var receipt = await procedures.AddAsync(actorId, followUp.Id, Key(),
+            new([paidExtraA.Id, freeExtra.Id], 1, [new("pix", followUpQuote.DueNow, null, null)]), default);
+        var followUpPaid = await ReadFollowUp();
+        Assert.Equal("confirmed", followUpPaid.StatusCode);
+        Assert.False(followUpPaid.PaymentDeferred);
+        Assert.Equal(receipt.PaymentId, followUpPaid.CurrentPaymentId);
+        Assert.Equal("paid", followUpPaid.CurrentPayment!.StatusCode);
+        Assert.Null(followUpPaid.CurrentPayment.AppointmentRequiresPayment);
+        var followUpOptions = await procedures.OptionsAsync(actorId, followUp.Id, default);
+        Assert.Contains(followUpOptions.Items, x => x.Id == freeBase.Id && !x.CanToggle);
+        Assert.Contains(followUpOptions.Items, x => x.Id == freeExtra.Id && x.CanToggle);
+        Assert.Contains(followUpOptions.Items, x => x.Id == paidExtraA.Id && !x.CanToggle);
+        Assert.False((await manager.AppointmentAsync(followUp.Id, default)).CanConfirmPayment);
+
+        var secondQuote = await procedures.QuoteAsync(actorId, followUp.Id, new([paidExtraB.Id], receipt.RowVersion), default);
+        var secondReceipt = await procedures.AddAsync(actorId, followUp.Id, Key(),
+            new([paidExtraB.Id], receipt.RowVersion, [new("cash", secondQuote.DueNow, null, null)]), default);
+        var detail = await manager.AppointmentAsync(followUp.Id, default);
+        Assert.True(detail.CanCancelPayment);
+        Assert.Equal(2, detail.ProcedurePayments.Count);
+        database.ChangeTracker.Clear();
+        var firstReversalKey = Key();
+        var firstReversalRequest = new PaymentReversalRequest(followUpPaid.CurrentPayment.RowVersion, "Cancelar apenas os procedimentos deste pagamento");
+        var firstReversal = await cash.ReverseAsync(actorId, firstReversalKey, receipt.PaymentId!.Value, firstReversalRequest, default);
+        Assert.Equal(firstReversal, await cash.ReverseAsync(actorId, firstReversalKey, receipt.PaymentId.Value, firstReversalRequest, default));
+        var afterFirst = await ReadFollowUp();
+        Assert.Equal("confirmed", afterFirst.StatusCode);
+        Assert.Equal(secondReceipt.PaymentId, afterFirst.CurrentPaymentId);
+        Assert.Equal(secondQuote.DueNow, afterFirst.PriceAmount);
+        Assert.DoesNotContain(afterFirst.AppointmentServiceItems, x => x.AppointmentTypeId == paidExtraA.Id);
+        Assert.Contains(afterFirst.AppointmentServiceItems, x => x.AppointmentTypeId == freeExtra.Id);
+        Assert.Equal(1, await database.CashMovements.CountAsync(x => x.PaymentId == receipt.PaymentId && x.TypeCode == "payment_reversal"));
+        Assert.False(await database.CashMovements.AnyAsync(x => x.PaymentId == secondReceipt.PaymentId && x.TypeCode == "payment_reversal"));
+        database.ChangeTracker.Clear();
+
+        await cash.ReverseAsync(actorId, Key(), secondReceipt.PaymentId!.Value,
+            new(afterFirst.CurrentPayment!.RowVersion, "Cancelar o segundo pagamento complementar"), default);
+        database.ChangeTracker.Clear();
+        var freeAgain = await ReadFollowUp();
+        Assert.False(freeAgain.RequiresPayment);
+        Assert.Null(freeAgain.CurrentPaymentId);
+        Assert.Equal(0, freeAgain.PriceAmount);
+        Assert.Equal("confirmed", freeAgain.StatusCode);
+        Assert.Equal(followUp.EndsAtUtc, freeAgain.EndsAtUtc);
+        Assert.Equal(2, freeAgain.AppointmentServiceItems.Count);
+        await procedures.AddAsync(actorId, followUp.Id, Key(),
+            new([], freeAgain.RowVersion, RemoveServiceIds: [freeExtra.Id]), default);
+        Assert.Equal(freeBase.Id, Assert.Single((await ReadFollowUp()).AppointmentServiceItems).AppointmentTypeId);
+        Assert.Equal(2, await database.Payments.CountAsync(x => x.AppointmentId == followUp.Id && x.StatusCode == "reversed"));
+
         var setting = await database.ApplicationSettings.SingleAsync(x => x.SettingKey == AppointmentProceduresService.ManagerSettingKey);
         setting.ValueJson = "false";
         await database.SaveChangesAsync();
@@ -1038,7 +1138,7 @@ public sealed class CashManagementIntegrationTests
     {
         var value = configuration.GetConnectionString("LocalConnection") ?? throw new InvalidOperationException("LocalConnection ausente.");
         var builder = new MySqlConnectionStringBuilder(value);
-        if (builder.Database != "viverappweb") throw new InvalidOperationException("Database recusado.");
+        if (builder.Database is not ("viverappweb" or "viverappweb_homolog")) throw new InvalidOperationException("Database recusado.");
         return new(new DbContextOptionsBuilder<ViverAppDbContext>().UseMySQL(builder.ConnectionString).Options);
     }
 
