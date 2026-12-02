@@ -44,12 +44,13 @@ public sealed class AppointmentProceduresService(ViverAppDbContext database, Cas
         await RequireAccessAsync(actor, ct);
         var appointment = await FindAsync(id, false, ct);
         RequireEligible(appointment);
-        var canRemove = CanRemoveProcedures(appointment);
         var chargeable = appointment.BillingFormCode == "private";
         var existing = await ItemsAsync(appointment.Id, ct);
+        var primaryPayment = await PrimaryPaymentStatusAsync(appointment.Id, ct);
+        var legacyDeferred = IsLegacyDeferred(appointment, existing, primaryPayment);
         var items = existing.Select(x => new AppointmentProcedureOption(x.AppointmentTypeId, x.NameSnapshot, x.CategoryCode,
             chargeable && x.RequiresPayment ? x.BasePriceAmount : 0, IsSelected: true,
-            CanToggle: x.IsAddedAfterBooking && canRemove)).ToList();
+            CanToggle: CanRemoveProcedure(appointment, x, primaryPayment, legacyDeferred))).ToList();
         if (existing.Length == 0)
         {
             var original = await database.AppointmentTypes.AsNoTracking().SingleAsync(x => x.Id == appointment.AppointmentTypeId, ct);
@@ -106,7 +107,7 @@ public sealed class AppointmentProceduresService(ViverAppDbContext database, Cas
             throw ManagerExperienceService.Invalid("Esta alteração não exige registro de pagamento.");
 
         var now = clock.GetUtcNow().UtcDateTime;
-        var deferred = plan.RequiresPayment && (appointment.PaymentDeferred || !appointment.RequiresPayment && appointment.StatusCode != "pending");
+        var deferred = plan.RequiresPayment && appointment.PaymentDeferred && !(plan.Standalone && plan.DueNow > 0);
         var status = !plan.RequiresPayment && appointment.RequiresPayment && appointment.StatusCode == "pending"
             ? "confirmed" : appointment.StatusCode;
         var location = deferred ? "clinic" : appointment.PaymentLocationCode;
@@ -141,7 +142,7 @@ public sealed class AppointmentProceduresService(ViverAppDbContext database, Cas
             });
 
         if (plan.RemovedItemIds.Length > 0)
-            await database.AppointmentServiceItems.Where(x => x.AppointmentId == id && x.IsAddedAfterBooking
+            await database.AppointmentServiceItems.Where(x => x.AppointmentId == id && x.AppointmentTypeId != appointment.AppointmentTypeId
                 && plan.RemovedItemIds.Contains(x.Id)).ExecuteDeleteAsync(ct);
 
         var ordinal = await NextOrdinalAsync(id, plan.Services.Length, ct);
@@ -151,8 +152,10 @@ public sealed class AppointmentProceduresService(ViverAppDbContext database, Cas
             database.AppointmentServiceItems.Add(Snapshot(id, ++ordinal, original, appointment.BasePriceAmount ?? appointment.PriceAmount, appointment.RequiresPayment));
         }
 
+        var addedItems = new List<AppointmentServiceItem>(plan.Services.Length);
         foreach (var service in plan.Services)
-            database.AppointmentServiceItems.Add(Snapshot(id, ++ordinal, service, service.PriceAmount, service.RequiresPayment, addedAfterBooking: true));
+            addedItems.Add(Snapshot(id, ++ordinal, service, service.PriceAmount, service.RequiresPayment, addedAfterBooking: true));
+        database.AppointmentServiceItems.AddRange(addedItems);
 
         Payment? payment = null;
         if (plan.DueNow > 0)
@@ -161,11 +164,12 @@ public sealed class AppointmentProceduresService(ViverAppDbContext database, Cas
             payment = new Payment
             {
                 AppointmentId = id,
-                AppointmentRequiresPayment = true,
+                AppointmentRequiresPayment = plan.Standalone ? null : true,
                 ProviderCode = "internal",
                 StatusCode = "paid",
                 IsSupplemental = true,
-                SupplementalServices = string.Join(" · ", plan.Services.Select(x => x.Name)),
+                SupplementalServices = string.Join(" · ", plan.Services
+                    .Where(x => !plan.Standalone || x.RequiresPayment).Select(x => x.Name)),
                 Amount = plan.DueNow,
                 CurrencyCode = "BRL",
                 IdempotencyKey = ManagerExperienceService.GuidFromKey($"{scope}:{key}"),
@@ -180,6 +184,13 @@ public sealed class AppointmentProceduresService(ViverAppDbContext database, Cas
             };
             database.Payments.Add(payment);
             await database.SaveChangesAsync(ct);
+            if (plan.Standalone)
+            {
+                foreach (var item in addedItems.Where(x => x.RequiresPayment))
+                    item.SupplementalPaymentId = payment.Id;
+                await database.Appointments.Where(x => x.Id == id)
+                    .ExecuteUpdateAsync(set => set.SetProperty(x => x.CurrentPaymentId, (ulong?)payment.Id), ct);
+            }
             await cash.RecordPaymentReceivedAsync(payment, actor, now, ct,
                 portions.Select(x => (x.MethodCode, x.Amount, x.CardLastFour, x.AuthorizationReference?.Trim())).ToArray());
             database.PaymentEvents.Add(new PaymentEvent
@@ -267,11 +278,13 @@ public sealed class AppointmentProceduresService(ViverAppDbContext database, Cas
             throw ManagerExperienceService.Invalid("Informe uma alteração com serviços distintos e no máximo vinte inclusões por vez.");
 
         var existing = await ItemsAsync(appointment.Id, ct);
-        var removed = existing.Where(x => removals.Contains(x.AppointmentTypeId) && x.IsAddedAfterBooking).ToArray();
+        var removed = existing.Where(x => removals.Contains(x.AppointmentTypeId) && x.AppointmentTypeId != appointment.AppointmentTypeId).ToArray();
         if (removed.Length != removals.Count)
-            throw ManagerExperienceService.Invalid("Somente procedimentos acrescentados depois do agendamento podem ser removidos aqui.");
-        if (removed.Length > 0 && !CanRemoveProcedures(appointment))
-            throw ManagerExperienceService.Conflict("A remoção é permitida em Aguardando Pagamento ou em atendimentos de Convênio.");
+            throw ManagerExperienceService.Invalid("O procedimento base ou um serviço que não está no atendimento não pode ser removido.");
+        var activePayment = await PrimaryPaymentStatusAsync(appointment.Id, ct);
+        var legacyDeferred = IsLegacyDeferred(appointment, existing, activePayment);
+        if (removed.Any(x => !CanRemoveProcedure(appointment, x, activePayment, legacyDeferred)))
+            throw ManagerExperienceService.Conflict("Procedimentos cobrados só podem ser retirados pelo cancelamento do pagamento.");
 
         var services = await EligibleServices(appointment).Where(x => ids.Contains(x.Id))
             .OrderBy(x => x.Name).ThenBy(x => x.Id).ToArrayAsync(ct);
@@ -280,16 +293,11 @@ public sealed class AppointmentProceduresService(ViverAppDbContext database, Cas
         if (Math.Max(1, existing.Length) - removed.Length + services.Length > byte.MaxValue)
             throw ManagerExperienceService.Conflict("O atendimento atingiu o limite de serviços.");
 
-        var activePayment = await database.Payments.AsNoTracking().Where(x => x.ActiveAppointmentId == appointment.Id)
-            .Select(x => x.StatusCode).SingleOrDefaultAsync(ct);
-        if (removed.Length > 0 && activePayment == "paid")
-            throw ManagerExperienceService.Conflict("O atendimento já tem pagamento confirmado.");
-
         var remainingCharge = existing.Length == 0 ? appointment.RequiresPayment
             : existing.Any(x => x.RequiresPayment && !removals.Contains(x.AppointmentTypeId));
         var requiresPayment = appointment.BillingFormCode == "private" && (remainingCharge || services.Any(x => x.RequiresPayment));
         if (!requiresPayment && appointment.RequiresPayment
-            && await database.Payments.AnyAsync(x => x.AppointmentId == appointment.Id, ct))
+            && await database.Payments.AnyAsync(x => x.AppointmentId == appointment.Id && x.AppointmentRequiresPayment == true, ct))
             throw ManagerExperienceService.Conflict("O atendimento possui histórico de pagamento e deve manter um item com cobrança.");
         var oldBase = appointment.BasePriceAmount ?? appointment.PriceAmount;
         var newBase = oldBase - removed.Where(x => x.RequiresPayment).Sum(x => x.BasePriceAmount)
@@ -317,17 +325,45 @@ public sealed class AppointmentProceduresService(ViverAppDbContext database, Cas
         if (newBase is < 0 or > 99999999999.99m || total > 99999999999.99m)
             throw ManagerExperienceService.Invalid("O valor final ultrapassa o máximo permitido para o atendimento.");
 
+        var standalone = activePayment is null && appointment.BillingFormCode == "private"
+            && appointment.StatusCode is "confirmed" or "arrived" && BaseIsFree(appointment, existing);
+        var addsCharge = services.Any(x => x.RequiresPayment && x.PriceAmount > 0);
+        if (addsCharge && !standalone && !appointment.RequiresPayment && appointment.BillingFormCode == "private"
+            && appointment.StatusCode != "pending")
+            throw ManagerExperienceService.Conflict("Este estado do atendimento não permite iniciar a cobrança de procedimentos.");
         var due = activePayment == "paid" ? total - appointment.PriceAmount : 0;
+        if (standalone && addsCharge)
+        {
+            if (existing.Any(x => x.RequiresPayment && x.SupplementalPaymentId is null && !removals.Contains(x.AppointmentTypeId)))
+                throw ManagerExperienceService.Conflict("Retire os procedimentos com cobrança pendente antes de registrar um novo pagamento.");
+            var settled = await database.Payments.Where(x => x.AppointmentId == appointment.Id && x.IsSupplemental
+                && x.AppointmentRequiresPayment == null && x.StatusCode == "paid").SumAsync(x => x.Amount, ct);
+            due = total - settled;
+            if (due <= 0)
+                throw ManagerExperienceService.Conflict("O novo procedimento não gerou um valor que possa ser cobrado.");
+        }
         if (due < 0)
             throw ManagerExperienceService.Conflict("O preço já registrado não permite calcular o complemento. Revise a cobrança atual.");
-        return new(services, removed.Select(x => x.Id).ToArray(), newBase, total, due, requiresPayment, premiumPercent, discount, surcharge);
+        return new(services, removed.Select(x => x.Id).ToArray(), newBase, total, due, requiresPayment, premiumPercent, discount, surcharge, standalone);
     }
 
     private Task<AppointmentServiceItem[]> ItemsAsync(ulong id, CancellationToken ct) =>
         database.AppointmentServiceItems.AsNoTracking().Where(x => x.AppointmentId == id).OrderBy(x => x.Ordinal).ToArrayAsync(ct);
 
-    private static bool CanRemoveProcedures(Appointment appointment) =>
-        appointment.StatusCode == "pending" || appointment.BillingFormCode == "insurance";
+    private Task<string?> PrimaryPaymentStatusAsync(ulong id, CancellationToken ct) =>
+        database.Payments.AsNoTracking().Where(x => x.ActiveAppointmentId == id)
+            .Select(x => (string?)x.StatusCode).SingleOrDefaultAsync(ct);
+
+    private static bool BaseIsFree(Appointment appointment, AppointmentServiceItem[] items) =>
+        items.Length == 0 ? !appointment.RequiresPayment : items.All(x => x.IsAddedAfterBooking || !x.RequiresPayment);
+
+    private static bool IsLegacyDeferred(Appointment appointment, AppointmentServiceItem[] items, string? primaryPayment) =>
+        appointment.PaymentDeferred && appointment.CurrentPaymentId is null && primaryPayment is null && BaseIsFree(appointment, items);
+
+    private static bool CanRemoveProcedure(Appointment appointment, AppointmentServiceItem item, string? primaryPayment, bool legacyDeferred) =>
+        item.AppointmentTypeId != appointment.AppointmentTypeId
+        && (!item.RequiresPayment || item.IsAddedAfterBooking && (appointment.BillingFormCode == "insurance"
+            || item.SupplementalPaymentId is null && primaryPayment != "paid" && (appointment.StatusCode == "pending" || legacyDeferred)));
 
     private async Task<byte> NextOrdinalAsync(ulong id, int newCount, CancellationToken ct)
     {
@@ -364,5 +400,5 @@ public sealed class AppointmentProceduresService(ViverAppDbContext database, Cas
     private static decimal Round(decimal amount) => decimal.Round(amount, 2, MidpointRounding.AwayFromZero);
 
     private sealed record ProcedurePlan(AppointmentType[] Services, ulong[] RemovedItemIds, decimal BasePrice, decimal Total, decimal DueNow,
-        bool RequiresPayment, decimal PremiumPercent, decimal PointDiscount, decimal Surcharge);
+        bool RequiresPayment, decimal PremiumPercent, decimal PointDiscount, decimal Surcharge, bool Standalone);
 }

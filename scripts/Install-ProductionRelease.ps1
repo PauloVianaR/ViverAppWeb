@@ -116,7 +116,8 @@ $healthUrls = @('https://api.viveralmenara.com/health/ready',
     'https://viveralmenara.com/health/ready', 'https://viveralmenara.com/')
 $failed = @($healthUrls | Where-Object { -not (Test-Health $_) })
 if ($failed.Count -gt 0) {
-    if ($expected.Count -eq 0 -or $plan.binaryRollbackCompatible -eq $true) {
+    # Migrations já aplicadas antes da instalação também podem impedir o rollback dos binários.
+    if ($plan.binaryRollbackCompatible -eq $true) {
         $rollback = [Microsoft.Web.Administration.ServerManager]::new()
         try {
             $rollback.Sites['ViverApi'].Applications['/'].VirtualDirectories['/'].PhysicalPath = $oldApi

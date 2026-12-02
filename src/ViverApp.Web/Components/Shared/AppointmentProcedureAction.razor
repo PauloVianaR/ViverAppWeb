@@ -7,7 +7,7 @@
     <AppIcon Name="pencil" /> Editar procedimentos
 </button>
 
-<dialog id="@DialogId" class="patient-dialog patient-dialog--wide procedure-dialog @(AppointmentPaid ? "procedure-dialog--payment" : null)"
+<dialog id="@DialogId" class="patient-dialog patient-dialog--wide procedure-dialog @(AppointmentPaid || Quote?.DueNow > 0 ? "procedure-dialog--payment" : null)"
         aria-labelledby="@($"{DialogId}-title")" @onclose="ResetQuoteRequest">
     <h2 id="@($"{DialogId}-title")">Editar procedimentos</h2>
     <div class="procedure-layout">
