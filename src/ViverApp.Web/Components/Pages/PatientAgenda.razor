@@ -22,7 +22,7 @@
 @if (Loading) { <LoadingSkeleton Lines="5" /> }
 else if (PageData?.Items.Count > 0) { <div class="appointment-results-heading"><p class="muted" role="status">@PageData.TotalCount atendimento(s) · horários no fuso da clínica</p><AppointmentViewToggle Mode="AppointmentViewMode" Changed="ChangeAppointmentView" Disabled="Busy" /></div><div class="patient-grid appointment-results--@AppointmentViewMode">@foreach(var item in PageData.Items){<PatientVisitCard Model="item" Clinic="Clinic" />}</div> }
 else { <InterfaceState Title="Nenhum atendimento encontrado" Description="Altere os filtros ou escolha um novo horário." Icon="calendar" ActionHref="/paciente/agendar" ActionLabel="Agendar" /> }
-<nav class="patient-pagination" aria-label="Páginas da agenda"><button class="button button--secondary" @onclick="Previous" disabled="@(Busy || Page == 1)">Anterior</button><span>Página @Page</span><button class="button button--secondary" @onclick="Next" disabled="@(Busy || Page * 12 >= (PageData?.TotalCount ?? 0))">Próxima</button></nav>
+<nav class="patient-pagination" aria-label="Páginas da agenda"><button class="button button--secondary" @onclick="Previous" disabled="@(Busy || Page == 1)">Anterior</button><span>Página @Page de @(PageData?.TotalPages ?? 1)</span><button class="button button--secondary" @onclick="Next" disabled="@(Busy || Page * 12 >= (PageData?.TotalCount ?? 0))">Próxima</button></nav>
 <AppointmentListPrint ListPath="@ReportPath" />
 @code {
     private WebPage<PatientAppointment>? PageData;

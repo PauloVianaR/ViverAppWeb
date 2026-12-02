@@ -11,7 +11,7 @@ public sealed record CashSummary(decimal GrossEntries, decimal PaymentReversals,
 public sealed record CashMovement(ulong Id, DateOnly OperationalDate, string DirectionCode, string TypeCode, string MethodCode,
     decimal Amount, ulong? AppointmentId, ulong? AppointmentNumber, ulong? PaymentId, ulong? RelatedMovementId,
     string? PatientName, string? ResponsibleName, string? CardLastFour, string? AuthorizationReference,
-    string Description, string? Reason, DateTime OccurredAtUtc, bool AfterClosure);
+    string Description, string? Reason, DateTime OccurredAtUtc, bool AfterClosure, string? SupplementalServices = null);
 public sealed record CashClosure(ulong Id, DateOnly OperationalDate, string ResponsibleName, DateTime ClosedAtUtc,
     ulong? LastMovementId, CashSummary Snapshot);
 public sealed record CashReopening(ulong Id, ulong CashClosureId, string ResponsibleName, string Reason, DateTime ReopenedAtUtc);

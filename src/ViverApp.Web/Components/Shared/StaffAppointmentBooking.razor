@@ -191,7 +191,12 @@ else
         if (DateOnly.TryParseExact(DateQuery ?? NavigationContext?.Date.ToString("yyyy-MM-dd"), "yyyy-MM-dd", CultureInfo.InvariantCulture, DateTimeStyles.None, out var initial) && initial >= Date) InitialDate = initial;
         ProfessionalId = ProfessionalQuery ?? NavigationContext?.ProfessionalId ?? 0;
         if(IsProfessional){var me=await Get<WebCurrentAccount>("api/v1/auth/me");ProfessionalId=ulong.TryParse(me?.Id,out var ownId)?ownId:0;Professionals=[new WebBookingProfessional(ProfessionalId,me?.FullName??"Você",null,"","",10,[])];}
-        if(ProfessionalId!=0){var selected=await Get<WebBookingProfessionalSpecialties>($"api/v1/booking-workspace/professionals/{ProfessionalId}/specialties");SpecialtyId=selected?.PrimarySpecialtyId??SpecialtyId;}
+        if (ProfessionalId != 0)
+        {
+            var selected = await Get<WebBookingProfessionalSpecialties>($"api/v1/booking-workspace/professionals/{ProfessionalId}/specialties");
+            if (selected?.PrimarySpecialtyId is uint primary && Options?.Specialties.Any(x => x.Id == primary) == true)
+                SpecialtyId = primary;
+        }
         await LoadProfessionals();
         if (InitialDate.HasValue) Date = InitialDate.Value;
         if (TimeOnly.TryParse(InitialTime, CultureInfo.InvariantCulture, out var initialTime)) SelectedTime = initialTime.ToString("HH:mm");

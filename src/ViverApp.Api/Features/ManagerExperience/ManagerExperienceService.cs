@@ -33,7 +33,7 @@ public sealed class ManagerExperienceService(ViverAppDbContext database, UserMan
                 || item.SettingKey == "cash.manager_can_reopen"
                 || item.SettingKey == "cash.manager_can_view_cumulative_totals"
                 || item.SettingKey == "manager.point_discounts_enabled"
-                || item.SettingKey == "appointments.point_discount_max_percent")
+                || item.SettingKey == "appointments.point_discount_max_percent" || item.SettingKey == AppointmentProceduresService.ManagerSettingKey)
             .ToDictionaryAsync(item => item.SettingKey, item => item.ValueJson, ct);
         return new(
             ReadManagerCapability(values, "manager.appointment_types_enabled"),
@@ -45,7 +45,8 @@ public sealed class ManagerExperienceService(ViverAppDbContext database, UserMan
             ReadManagerCapability(values, "cash.manager_can_view_cumulative_totals"),
             ReadManagerCapability(values, "manager.point_discounts_enabled"),
             decimal.TryParse(values.GetValueOrDefault("appointments.point_discount_max_percent"),
-                NumberStyles.Number, CultureInfo.InvariantCulture, out var maxDiscount) ? maxDiscount : 30m);
+                NumberStyles.Number, CultureInfo.InvariantCulture, out var maxDiscount) ? maxDiscount : 30m,
+            !values.ContainsKey(AppointmentProceduresService.ManagerSettingKey) || ReadManagerCapability(values, AppointmentProceduresService.ManagerSettingKey));
     }
 
     public async Task<ManagerHomeResponse> HomeAsync(ulong actor, CancellationToken ct)
@@ -447,16 +448,7 @@ public sealed class ManagerExperienceService(ViverAppDbContext database, UserMan
         var allocations = request.Allocations is { Count: > 0 }
             ? request.Allocations.ToArray()
             : [new ManagerPaymentAllocationRequest(request.MethodCode, 0, request.CardLastFour, request.AuthorizationReference)];
-        if (allocations.Length > 10) throw Invalid("Use no máximo dez formas de pagamento.");
-        foreach (var portion in allocations)
-        {
-            if (!Methods.Contains(portion.MethodCode, StringComparer.Ordinal)) throw Invalid("Forma de pagamento inválida.");
-            var isCard = portion.MethodCode is "credit_card" or "debit_card";
-            if (isCard && (portion.CardLastFour is null || string.IsNullOrWhiteSpace(portion.AuthorizationReference)))
-                throw Invalid("Informe os quatro últimos dígitos e a autorização de cada parcela em cartão.");
-            if (!isCard && (portion.CardLastFour is not null || portion.AuthorizationReference is not null))
-                throw Invalid("Dados de cartão só são permitidos em parcelas pagas com cartão.");
-        }
+        ValidatePaymentAllocations(allocations);
         var now = clock.GetUtcNow().UtcDateTime; var paidAt = DateTime.SpecifyKind(request.PaidAtUtc, DateTimeKind.Utc);
         if (paidAt > now.AddMinutes(5) || paidAt < now.AddYears(-1)) throw Invalid("A data do pagamento é inválida.");
         var scope = $"manager.payment:{actor}"; var hash = SHA256.HashData(Encoding.UTF8.GetBytes(JsonSerializer.Serialize(new { actor, appointmentId, request })));
@@ -495,6 +487,22 @@ public sealed class ManagerExperienceService(ViverAppDbContext database, UserMan
         database.IdempotencyRecords.Add(new IdempotencyRecord { ScopeCode = scope, IdempotencyKey = key, RequestHash = hash, ResponseStatusCode = 200, ResponseBodyJson = JsonSerializer.Serialize(response), CreatedAtUtc = now, ExpiresAtUtc = now.AddHours(24) });
         await database.SaveChangesAsync(ct); await audit.WriteAsync("manager.payment.confirmed", actor, "payment", payment.Id.ToString(CultureInfo.InvariantCulture), new Dictionary<string, string> { ["appointmentId"] = appointmentId.ToString(CultureInfo.InvariantCulture), ["method"] = payment.MethodCode!, ["previousStatus"] = previous, ["newStatus"] = appointment.StatusCode }, ct);
         if (transaction is not null) await transaction.CommitAsync(ct); return response;
+    }
+
+    internal static void ValidatePaymentAllocations(IReadOnlyList<ManagerPaymentAllocationRequest> allocations)
+    {
+        if (allocations.Count > 10) throw Invalid("Use no máximo dez formas de pagamento.");
+        foreach (var portion in allocations)
+        {
+            if (portion is null || !Methods.Contains(portion.MethodCode, StringComparer.Ordinal)) throw Invalid("Forma de pagamento inválida.");
+            var isCard = portion.MethodCode is "credit_card" or "debit_card";
+            if (isCard && (portion.CardLastFour is not { Length: 4 } digits || !digits.All(char.IsAsciiDigit)
+                || portion.AuthorizationReference is not { } authorization
+                || !System.Text.RegularExpressions.Regex.IsMatch(authorization, @"\A[A-Za-z0-9][A-Za-z0-9 ._/-]{0,99}\z")))
+                throw Invalid("Informe os quatro últimos dígitos e uma autorização válida para cada parcela em cartão.");
+            if (!isCard && (portion.CardLastFour is not null || portion.AuthorizationReference is not null))
+                throw Invalid("Dados de cartão só são permitidos em parcelas pagas com cartão.");
+        }
     }
 
     private IQueryable<Appointment> AppointmentQuery() => database.Appointments.AsNoTracking()
@@ -572,8 +580,8 @@ public sealed class ManagerExperienceService(ViverAppDbContext database, UserMan
     private static void Page(int page, int size) { if (page < 1 || size is < 1 or > 100) throw Invalid("Paginação inválida."); }
     private static void RequireVersion(ulong current, ulong supplied) { if (supplied == 0 || current != supplied) throw Conflict("Os dados foram alterados por outra sessão."); }
     private static string? Text(string? value) => string.IsNullOrWhiteSpace(value) ? null : value.Trim();
-    private static void ValidateIdempotency(string key) { if (string.IsNullOrWhiteSpace(key) || key.Length is < 16 or > 100 || key.Any(c => c > 127 || char.IsWhiteSpace(c) || char.IsControl(c))) throw Invalid("Idempotency-Key inválida."); }
-    private static Guid GuidFromKey(string key) { var bytes = SHA256.HashData(Encoding.UTF8.GetBytes(key)); return new Guid(bytes.AsSpan(0, 16)); }
+    internal static void ValidateIdempotency(string key) { if (string.IsNullOrWhiteSpace(key) || key.Length is < 16 or > 100 || key.Any(c => c > 127 || char.IsWhiteSpace(c) || char.IsControl(c))) throw Invalid("Idempotency-Key inválida."); }
+    internal static Guid GuidFromKey(string key) { var bytes = SHA256.HashData(Encoding.UTF8.GetBytes(key)); return new Guid(bytes.AsSpan(0, 16)); }
     internal static ManagerRuleException Invalid(string message) => new(400, message);
     internal static ManagerRuleException Forbidden(string message) => new(403, message);
     internal static ManagerRuleException Missing() => new(404, "Recurso não encontrado.");

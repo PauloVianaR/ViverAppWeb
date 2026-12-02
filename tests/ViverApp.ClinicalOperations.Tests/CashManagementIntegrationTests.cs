@@ -41,6 +41,7 @@ public sealed class CashManagementIntegrationTests
         }, new NullFinancialAudit(), new FixedClock(now));
         var date = new DateOnly(2099, 7, 19);
         Task<CashDayResponse> Day() => cash.DayAsync(date, role, null, null, null, null, null, null, null, 1, 100, default);
+        await EnableCumulativeTotalsForTestAsync(database);
         var before = await Day();
         var key = Guid.NewGuid().ToString("N");
         var request = new CashManualMovementRequest("adjustment", "entry", "cash", 35m, null, "Correção sintética positiva");
@@ -668,6 +669,7 @@ public sealed class CashManagementIntegrationTests
         Assert.Equal("Sangria manual", withdrawal.Description);
         Assert.Equal("Sangria operacional", withdrawal.Reason);
 
+        await EnableCumulativeTotalsForTestAsync(database);
         var day = await cash.DayAsync(date, ViverAppRoles.Manager, null, null, appointment.AppointmentNumber, null, null, null, null, 1, 25, CancellationToken.None);
         Assert.Equal(360m, day.Summary.GrossEntries);
         Assert.Equal(180m, day.Summary.PaymentReversals);
@@ -806,6 +808,231 @@ public sealed class CashManagementIntegrationTests
             .Where(item => item.Id == postClose.Id).ExecuteUpdateAsync(update => update.SetProperty(item => item.Amount, 30m)));
         await transaction.RollbackAsync();
     }
+
+    [Fact]
+    public async Task AdditionalProceduresPreserveDurationAndRecordEachSupplementInCash()
+    {
+        var configuration = new ConfigurationBuilder().AddUserSecrets<CashManagementIntegrationTests>().Build();
+        await using var database = CreateContext(configuration);
+        await using var transaction = await database.Database.BeginTransactionAsync();
+        var now = new DateTime(2099, 7, 20, 15, 0, 0, DateTimeKind.Utc);
+        var actor = Account($"manager-{Guid.NewGuid():N}@phase37.example.test", "manager", "QA Gestão Procedimentos");
+        var patient = Account($"patient-{Guid.NewGuid():N}@phase37.example.test", "patient", "QA Paciente Procedimentos");
+        var doctor = Account($"doctor-{Guid.NewGuid():N}@phase37.example.test", "doctor", "QA Médico Procedimentos");
+        database.Accounts.AddRange(actor, patient, doctor);
+        await database.SaveChangesAsync();
+        database.ProfessionalProfiles.Add(new()
+        {
+            AccountId = doctor.Id,
+            LicenseStateCode = "MG",
+            LicenseTypeCode = "CRM",
+            LicenseNumber = Guid.NewGuid().ToString("N")[..12],
+            CreatedAtUtc = now,
+            UpdatedAtUtc = now,
+            RowVersion = 1,
+        });
+        var specialty = await database.Specialties.Where(x => x.NormalizedName == "OFTALMOLOGIA").Select(x => x.Id).SingleAsync();
+        var unrelated = await database.Specialties.Where(x => x.NormalizedName == "PSICOLOGIA").Select(x => x.Id).SingleAsync();
+        AppointmentType Service(string category, decimal price, uint specialtyId) => new()
+        {
+            Name = $"__phase37_{Guid.NewGuid():N}",
+            CategoryCode = category,
+            SpecialtyId = specialtyId,
+            ModalityCode = "both",
+            DurationMinutes = 30,
+            RequiresPayment = true,
+            PriceAmount = price,
+            IsActive = true,
+            CreatedAtUtc = now,
+            UpdatedAtUtc = now,
+            RowVersion = 1,
+        };
+        var original = Service("consultation", 100, specialty);
+        var pendingExtra = Service("examination", 50, specialty);
+        var paidExtraA = Service("procedure", 20, specialty);
+        var paidExtraB = Service("examination", 10, specialty);
+        var repeated = Service("procedure", 5, specialty);
+        var foreign = Service("consultation", 40, unrelated);
+        database.AppointmentTypes.AddRange(original, pendingExtra, paidExtraA, paidExtraB, repeated, foreign);
+        await database.SaveChangesAsync();
+        var appointment = new Appointment
+        {
+            AppointmentNumber = BitConverter.ToUInt64(Guid.NewGuid().ToByteArray()) | (1UL << 63),
+            PatientAccountId = patient.Id,
+            ProfessionalAccountId = doctor.Id,
+            CreatedByAccountId = actor.Id,
+            AppointmentTypeId = original.Id,
+            SpecialtyId = specialty,
+            StatusCode = "pending",
+            BillingFormCode = "private",
+            ModalityCode = "in_person",
+            PaymentLocationCode = "clinic",
+            RequiresPayment = true,
+            BasePriceAmount = 100,
+            DiscountPercent = 20,
+            PointDiscountKindCode = "percent",
+            PointDiscountValue = 10,
+            PointDiscountAmount = 8,
+            PointDiscountByAccountId = actor.Id,
+            PointDiscountAtUtc = now,
+            PriceAmount = 80,
+            CurrencyCode = "BRL",
+            SurchargeKindCode = "percent",
+            SurchargeValue = 10,
+            SurchargeAmount = 8,
+            StartsAtUtc = now,
+            EndsAtUtc = now.AddMinutes(10),
+            CreatedAtUtc = now,
+            UpdatedAtUtc = now,
+            RowVersion = 1,
+        };
+        database.Appointments.Add(appointment);
+        await database.SaveChangesAsync();
+        var actorId = actor.Id;
+        var id = appointment.Id;
+        var clock = new FixedClock(now);
+        var noAudit = new NullFinancialAudit();
+        var settings = await database.ApplicationSettings.SingleAsync(x => x.SettingKey == AppointmentProceduresService.ManagerSettingKey);
+        settings.ValueJson = "true";
+        await database.SaveChangesAsync();
+        var cash = new CashManagementService(database, new NoOpPagBank(), new PagBankOptions
+        {
+            ApiBaseUrl = new("https://sandbox.example.test"),
+            WebPublicBaseUrl = new("https://example.test"),
+            ApiPublicBaseUrl = new("https://api.example.test"),
+            Token = "",
+        }, noAudit, clock);
+        var procedures = new AppointmentProceduresService(database, cash,
+            new IdentityAuditWriter(database, new HttpContextAccessor(), IdentitySecurityOptions.Load(configuration)), clock);
+        string Key() => Guid.NewGuid().ToString("N");
+
+        var options = await procedures.OptionsAsync(actorId, id, default);
+        Assert.DoesNotContain(options.Items, x => x.Id == foreign.Id);
+        Assert.Contains(options.Items, x => x.Id == original.Id && x.IsSelected && !x.CanToggle);
+        Assert.Equal(400, (await Assert.ThrowsAsync<ManagerRuleException>(() => procedures.QuoteAsync(actorId, id,
+            new([], options.RowVersion, [original.Id]), default))).StatusCode);
+        Assert.Contains(options.Items, x => x.Id == pendingExtra.Id);
+        var invalid = await Assert.ThrowsAsync<ManagerRuleException>(() => procedures.QuoteAsync(actorId, id, new([foreign.Id], options.RowVersion), default));
+        Assert.Equal(400, invalid.StatusCode);
+        var pending = await procedures.AddAsync(actorId, id, Key(), new([pendingExtra.Id], options.RowVersion), default);
+        Assert.Equal(120, pending.Total);
+        Assert.Null(pending.PaymentId);
+        Assert.False(await database.Payments.AnyAsync(p => p.AppointmentId == id));
+        var editable = await procedures.OptionsAsync(actorId, id, default);
+        Assert.Contains(editable.Items, x => x.Id == pendingExtra.Id && x.IsSelected && x.CanToggle);
+        var removalQuote = await procedures.QuoteAsync(actorId, id, new([], pending.RowVersion, [pendingExtra.Id]), default);
+        Assert.Equal(80, removalQuote.Total);
+        var removed = await procedures.AddAsync(actorId, id, Key(),
+            new([], pending.RowVersion, RemoveServiceIds: [pendingExtra.Id]), default);
+        Assert.Equal(80, removed.Total);
+        Assert.DoesNotContain(await database.AppointmentServiceItems.AsNoTracking().Where(x => x.AppointmentId == id).ToArrayAsync(),
+            x => x.AppointmentTypeId == pendingExtra.Id);
+        pending = await procedures.AddAsync(actorId, id, Key(), new([pendingExtra.Id], removed.RowVersion), default);
+
+        database.ChangeTracker.Clear();
+        var manager = new ManagerExperienceService(database, null!, null!, noAudit, clock, cash);
+        var paid = await manager.ConfirmPaymentAsync(actorId, id, Key(), new("cash", now, null, null, pending.RowVersion), default);
+        database.ChangeTracker.Clear();
+        var version = (await procedures.OptionsAsync(actorId, id, default)).RowVersion;
+        var quote = await procedures.QuoteAsync(actorId, id, new([paidExtraA.Id, paidExtraB.Id], version), default);
+        Assert.Equal(144, quote.Total);
+        Assert.Equal(24, quote.DueNow);
+        var request = new AppointmentProcedureAddRequest([paidExtraA.Id, paidExtraB.Id], version,
+            [new("cash", 10, null, null), new("credit_card", 14, "1234", "QA37")]);
+        var key = Key();
+        var insufficient = await Assert.ThrowsAsync<ManagerRuleException>(() => procedures.AddAsync(actorId, id, key,
+            request with { Allocations = [new("cash", 23, null, null)] }, default));
+        Assert.Equal(400, insufficient.StatusCode);
+        Assert.Equal(version, (await procedures.OptionsAsync(actorId, id, default)).RowVersion);
+        var additional = await procedures.AddAsync(actorId, id, key, request, default);
+        Assert.NotNull(additional.PaymentId);
+        Assert.Equal(additional, await procedures.AddAsync(actorId, id, key, request, default));
+        var again = await procedures.AddAsync(actorId, id, Key(),
+            new([repeated.Id], additional.RowVersion, [new("pix", 4, null, null)]), default);
+        Assert.Equal(148, again.Total);
+        var locked = await procedures.OptionsAsync(actorId, id, default);
+        Assert.Contains(locked.Items, x => x.Id == pendingExtra.Id && x.IsSelected && !x.CanToggle);
+        Assert.Equal(409, (await Assert.ThrowsAsync<ManagerRuleException>(() => procedures.AddAsync(actorId, id, Key(),
+            new([], again.RowVersion, RemoveServiceIds: [pendingExtra.Id]), default))).StatusCode);
+
+        var updated = await database.Appointments.AsNoTracking().Include(a => a.AppointmentServiceItems).SingleAsync(a => a.Id == id);
+        Assert.Equal("confirmed", updated.StatusCode);
+        Assert.Equal(paid.Id, updated.CurrentPaymentId);
+        Assert.Equal(5, updated.AppointmentServiceItems.Count);
+        Assert.Equal(appointment.StartsAtUtc, updated.StartsAtUtc);
+        Assert.Equal(appointment.EndsAtUtc, updated.EndsAtUtc);
+        Task<CashDayResponse> Day() => cash.DayAsync(DateOnly.FromDateTime(now), "manager", null, null,
+            appointment.AppointmentNumber, null, null, null, null, 1, 25, default);
+        var entries = await Day();
+        Assert.Equal(4, entries.Page.Items.Count);
+        Assert.Equal(148, entries.Summary.NetTotal);
+        Assert.Equal(new[] { "cash", "cash", "credit_card", "pix" }, entries.Page.Items.Select(x => x.MethodCode));
+        Assert.All(entries.Page.Items, x => Assert.Equal(appointment.AppointmentNumber, x.AppointmentNumber));
+        Assert.All(entries.Page.Items, x => Assert.Contains("Oftalmologia", x.Description));
+        var mixedNotes = string.Join(" · ", new[] { paidExtraA.Name, paidExtraB.Name }.Order(StringComparer.Ordinal));
+        Assert.All(entries.Page.Items.Where(x => x.PaymentId == additional.PaymentId),
+            x => Assert.Equal(mixedNotes, x.SupplementalServices));
+        Assert.Equal(repeated.Name, Assert.Single(entries.Page.Items, x => x.PaymentId == again.PaymentId).SupplementalServices);
+        Assert.Null(Assert.Single(entries.Page.Items, x => x.PaymentId == paid.Id).SupplementalServices);
+
+        await cash.ReverseAsync(actorId, Key(), paid.Id, new(paid.RowVersion, "Reversão sintética dos três recebimentos"), default);
+        var closed = await Day();
+        Assert.Equal(8, closed.Page.Items.Count);
+        Assert.Equal(0, closed.Summary.NetTotal);
+        Assert.Equal(3, await database.Payments.CountAsync(p => p.AppointmentId == id && p.StatusCode == "reversed"));
+        Assert.All(closed.Page.Items.Where(x => x.TypeCode == "payment_reversal"),
+            x => Assert.Contains("Oftalmologia", x.Description));
+        database.ChangeTracker.Clear();
+        var reversed = await database.Appointments.AsNoTracking().SingleAsync(a => a.Id == id);
+        Assert.Equal("pending", reversed.StatusCode);
+        Assert.Equal(148, (await manager.ConfirmPaymentAsync(actorId, id, Key(),
+            new("pix", now, null, null, reversed.RowVersion), default)).Amount);
+
+        var insurance = new Appointment
+        {
+            AppointmentNumber = BitConverter.ToUInt64(Guid.NewGuid().ToByteArray()) | (1UL << 63),
+            PatientAccountId = patient.Id,
+            ProfessionalAccountId = doctor.Id,
+            CreatedByAccountId = actorId,
+            AppointmentTypeId = original.Id,
+            SpecialtyId = specialty,
+            StatusCode = "confirmed",
+            BillingFormCode = "insurance",
+            ModalityCode = "in_person",
+            PaymentLocationCode = "clinic",
+            RequiresPayment = false,
+            BasePriceAmount = 100,
+            PriceAmount = 0,
+            CurrencyCode = "BRL",
+            StartsAtUtc = now.AddHours(2),
+            EndsAtUtc = now.AddHours(2).AddMinutes(10),
+            CreatedAtUtc = now,
+            UpdatedAtUtc = now,
+            RowVersion = 1,
+        };
+        database.Appointments.Add(insurance);
+        await database.SaveChangesAsync();
+        var insuranceAdded = await procedures.AddAsync(actorId, insurance.Id, Key(), new([pendingExtra.Id], 1), default);
+        Assert.Null(insuranceAdded.PaymentId);
+        var insuranceOptions = await procedures.OptionsAsync(actorId, insurance.Id, default);
+        Assert.Contains(insuranceOptions.Items, x => x.Id == pendingExtra.Id && x.IsSelected && x.CanToggle);
+        Assert.Equal(0, (await procedures.AddAsync(actorId, insurance.Id, Key(),
+            new([], insuranceAdded.RowVersion, RemoveServiceIds: [pendingExtra.Id]), default)).Total);
+        var updatedInsurance = await database.Appointments.AsNoTracking().SingleAsync(a => a.Id == insurance.Id);
+        Assert.False(updatedInsurance.RequiresPayment);
+        Assert.Equal("confirmed", updatedInsurance.StatusCode);
+        Assert.Equal(insurance.EndsAtUtc, updatedInsurance.EndsAtUtc);
+
+        var setting = await database.ApplicationSettings.SingleAsync(x => x.SettingKey == AppointmentProceduresService.ManagerSettingKey);
+        setting.ValueJson = "false";
+        await database.SaveChangesAsync();
+        Assert.Equal(403, (await Assert.ThrowsAsync<ManagerRuleException>(() => procedures.OptionsAsync(actorId, id, default))).StatusCode);
+        await transaction.RollbackAsync();
+    }
+
+    private static Task<int> EnableCumulativeTotalsForTestAsync(ViverAppDbContext database) =>
+        database.ApplicationSettings.Where(item => item.SettingKey == "cash.manager_can_view_cumulative_totals")
+            .ExecuteUpdateAsync(update => update.SetProperty(item => item.ValueJson, "true"));
 
     private static ViverAppDbContext CreateContext(IConfiguration configuration)
     {

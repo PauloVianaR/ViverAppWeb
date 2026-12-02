@@ -98,6 +98,20 @@ public sealed class ManagerExperienceController(ManagerExperienceService service
     public Task<AppointmentResponse> ApplySurcharge(ulong id, AppointmentSurchargeRequest request, CancellationToken ct) =>
         scheduling.ApplySurchargeForManagementAsync(Actor, id, request, ct);
 
+    [HttpGet("appointments/{id:long}/procedures")]
+    public Task<AppointmentProcedureOptions> ProcedureOptions(ulong id, [FromServices] AppointmentProceduresService procedures, CancellationToken ct) =>
+        procedures.OptionsAsync(Actor, id, ct);
+
+    [HttpPost("appointments/{id:long}/procedures/quote"), EnableRateLimiting(SecurityPolicyNames.AuthenticatedOperationRateLimit)]
+    public Task<AppointmentProcedureQuote> QuoteProcedures(ulong id, AppointmentProcedureQuoteRequest request,
+        [FromServices] AppointmentProceduresService procedures, CancellationToken ct) =>
+        procedures.QuoteAsync(Actor, id, request, ct);
+
+    [HttpPost("appointments/{id:long}/procedures"), EnableRateLimiting(SecurityPolicyNames.AuthenticatedOperationRateLimit)]
+    public Task<AppointmentProcedureResult> AddProcedures(ulong id, [FromHeader(Name = "Idempotency-Key")] string key,
+        AppointmentProcedureAddRequest request, [FromServices] AppointmentProceduresService procedures, CancellationToken ct) =>
+        procedures.AddAsync(Actor, id, key, request, ct);
+
     [HttpPost("appointments/{id:long}/point-discount"), EnableRateLimiting(SecurityPolicyNames.AuthenticatedOperationRateLimit)]
     public Task<AppointmentResponse> ApplyPointDiscount(ulong id, AppointmentPointDiscountRequest request, CancellationToken ct) =>
         scheduling.ApplyPointDiscountForManagerAsync(Actor, id, request, ct);

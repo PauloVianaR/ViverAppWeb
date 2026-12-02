@@ -27,7 +27,7 @@ public sealed record AdministratorMetricPoint(string Label, decimal Value, int C
 public sealed record AdministratorRevenueByUserTypePoint(string Label, decimal Regular, decimal Premium);
 public sealed record AdministratorPaymentMethodEvolutionPoint(string Label, decimal Card, decimal Pix, decimal Cash, decimal BankSlip);
 public sealed record AdministratorPaymentLocationTrendPoint(string Label, int Online, int InClinic);
-public sealed record AdministratorSettingResponse(string Key, string ValueJson, string? Description, DateTime UpdatedAtUtc, ulong RowVersion);
+public sealed record AdministratorSettingResponse(string Key, string ValueJson, string? Description, DateTime UpdatedAtUtc, ulong RowVersion, bool IsBoolean = false);
 public sealed record AdministratorPremiumPlanResponse(uint Id, string Name, decimal AppointmentDiscountPercent, ushort? ValidityDays, bool IsActive, ulong RowVersion);
 public sealed record AdministratorNotificationResponse(ulong Id, string TypeCode, string SeverityCode, string Title, string Message,
     string? EntityType, string? EntityId, bool IsRead, DateTime CreatedAtUtc, ulong RowVersion);

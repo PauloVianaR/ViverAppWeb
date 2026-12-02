@@ -18,12 +18,13 @@
             @if (Portions.Count > 1) { <button type="button" class="button button--secondary" @onclick="()=>Remove(portion)">Remover parcela</button> }
         </fieldset>
     }
-    <p>Valor do atendimento: <strong>@Money(Total)</strong></p>
+    <p>@TotalLabel: <strong>@Money(Total)</strong></p>
     <button type="button" class="button button--secondary" disabled="@(Portions.Count>=10)" @onclick="Add">Adicionar forma de pagamento</button>
 </div>
 @code {
     [Parameter, EditorRequired] public List<PaymentPortionEditor> Portions { get; set; } = [];
     [Parameter] public decimal Total { get; set; }
+    [Parameter] public string TotalLabel { get; set; } = "Valor do atendimento";
     private void Add()
     {
         if (Portions.Count < 10)

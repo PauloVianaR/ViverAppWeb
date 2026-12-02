@@ -23,6 +23,8 @@ public partial class AppointmentServiceItem
 
     public bool RequiresPayment { get; set; }
 
+    public bool IsAddedAfterBooking { get; set; }
+
     public virtual Appointment Appointment { get; set; } = null!;
 
     public virtual AppointmentType AppointmentType { get; set; } = null!;

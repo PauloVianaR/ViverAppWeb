@@ -54,7 +54,7 @@ else
 @code {private uint ServiceSpecialtyId;
 private string ServiceSpecialtyFilter = "";
     private ManagerCapabilities? Capabilities;
-    private IReadOnlyList<WebBookingWorkspaceSpecialty> ServiceSpecialties=[];
+    private IReadOnlyList<WebRegistrationOption> ServiceSpecialties=[];
     private IReadOnlyList<AdministratorService> Services=[];
     private IReadOnlyList<ManagerDoctor> Doctors=[];
     private IReadOnlyList<ManagerProfessionalWeeklyHour> Hours=[];
@@ -74,7 +74,7 @@ private string ServiceSpecialtyFilter = "";
     private TimeOnly HourStart=new(8,0),HourEnd=new(12,0);
     private bool HourActive=true;
 
-    protected override async Task Load(){ServiceSpecialties=(await Get<WebBookingWorkspaceOptions>("api/v1/booking-workspace/options"))?.Specialties??[];Capabilities=await Get<ManagerCapabilities>("api/v1/manager/capabilities");if(Capabilities?.AppointmentTypesEnabled==true||Capabilities?.ProfessionalServicesEnabled==true)await LoadServices();if(Capabilities?.DoctorSchedulesEnabled==true){Doctors=await Get<IReadOnlyList<ManagerDoctor>>("api/v1/manager/doctors")??[];if(DoctorId==0)DoctorId=Doctors.FirstOrDefault()?.AccountId??0;await LoadHours();}}
+    protected override async Task Load(){ServiceSpecialties=(await Get<WebRegistrationOptions>("api/v1/auth/registration/options"))?.Specialties??[];Capabilities=await Get<ManagerCapabilities>("api/v1/manager/capabilities");if(Capabilities?.AppointmentTypesEnabled==true||Capabilities?.ProfessionalServicesEnabled==true)await LoadServices();if(Capabilities?.DoctorSchedulesEnabled==true){Doctors=await Get<IReadOnlyList<ManagerDoctor>>("api/v1/manager/doctors")??[];if(DoctorId==0)DoctorId=Doctors.FirstOrDefault()?.AccountId??0;await LoadHours();}}
     private async Task LoadServices(){var page=await Get<WebPage<AdministratorService>>($"api/v1/catalog/appointment-types?page=1&pageSize=100&includeInactive=true&search={Escape(ServiceSearch)}&category={ServiceCategoryFilter}&specialtyId={ServiceSpecialtyFilter}");Services=page?.Items??[];}
     private Task FilterServices()=>Run(LoadServices);private Task ClearServiceFilters()=>Run(async()=>{ServiceSearch=ServiceCategoryFilter=ServiceSpecialtyFilter="";await LoadServices();});
     private async Task LoadHours(){Hours=DoctorId==0?[]:await Get<IReadOnlyList<ManagerProfessionalWeeklyHour>>($"api/v1/professionals/{DoctorId}/weekly-hours")??[];}

@@ -303,9 +303,12 @@ public sealed class CashManagementService(
             return MapReversal(replay, replayAppointmentStatus);
         }
 
+        var appointmentId = await database.Payments.AsNoTracking().Where(item => item.Id == paymentId)
+            .Select(item => (ulong?)item.AppointmentId).SingleOrDefaultAsync(cancellationToken)
+            ?? throw Missing("Pagamento não encontrado.");
+        var appointment = await database.Appointments.FromSqlInterpolated($"SELECT * FROM appointments WHERE id={appointmentId} FOR UPDATE")
+            .SingleAsync(cancellationToken);
         var payment = await database.Payments.FromSqlInterpolated($"SELECT * FROM payments WHERE id={paymentId} FOR UPDATE")
-            .SingleOrDefaultAsync(cancellationToken) ?? throw Missing("Pagamento não encontrado.");
-        var appointment = await database.Appointments.FromSqlInterpolated($"SELECT * FROM appointments WHERE id={payment.AppointmentId} FOR UPDATE")
             .SingleAsync(cancellationToken);
         if (payment.RowVersion != request.RowVersion) throw Conflict("O pagamento foi alterado por outra sessão.");
         if (appointment.CurrentPaymentId != payment.Id || payment.StatusCode != "paid")
@@ -315,36 +318,29 @@ public sealed class CashManagementService(
         var operationalDate = await OperationalDateAsync(clock.GetUtcNow().UtcDateTime, cancellationToken);
         if (await IsClosedAsync(operationalDate, cancellationToken))
             throw Conflict("O caixa de hoje está fechado. Reabra-o antes de cancelar um pagamento.");
-        var originals = await database.CashMovements
-            .Where(item => item.PaymentId == payment.Id && item.TypeCode == "payment_received")
-            .OrderBy(item => item.Id).ToArrayAsync(cancellationToken);
-        if (originals.Length == 0 || originals.Sum(item => item.Amount) != payment.Amount)
-            throw Conflict("As parcelas do recebimento original não foram localizadas integralmente no caixa.");
+        var supplements = await database.Payments.Where(item => item.AppointmentId == appointmentId
+            && item.IsSupplemental && item.StatusCode == "paid").OrderBy(item => item.Id).ToArrayAsync(cancellationToken);
+        var paidPayments = new[] { payment }.Concat(supplements).ToArray();
+        var paidIds = paidPayments.Select(item => item.Id).ToArray();
+        var originals = (await database.CashMovements.Where(item => item.PaymentId.HasValue
+            && paidIds.Contains(item.PaymentId.Value) && item.TypeCode == "payment_received")
+            .OrderBy(item => item.Id).ToArrayAsync(cancellationToken)).ToLookup(item => item.PaymentId!.Value);
+        if (paidPayments.Any(item => !originals[item.Id].Any() || originals[item.Id].Sum(row => row.Amount) != item.Amount))
+            throw Conflict("As parcelas de um dos recebimentos não foram localizadas integralmente no caixa.");
+
         var now = clock.GetUtcNow().UtcDateTime;
-        var reversal = new PaymentReversal
-        {
-            PaymentId = payment.Id,
-            RequestedByAccountId = actor,
-            StatusCode = payment.ProviderCode == "internal" ? "confirmed" : "pending",
-            Reason = reason,
-            IdempotencyKey = idempotencyKey,
-            RequestedAtUtc = now,
-            CompletedAtUtc = payment.ProviderCode == "internal" ? now : null,
-            RowVersion = 1,
-        };
-        database.PaymentReversals.Add(reversal);
-        payment.ReversalReason = reason; payment.ReversalRequestedAtUtc = now; payment.ReversedByAccountId = actor;
-        payment.StatusCode = payment.ProviderCode == "internal" ? "reversed" : "reversal_pending";
-        payment.UpdatedAtUtc = now; payment.RowVersion++;
+        var reversal = CreateReversal(payment, idempotencyKey, actor, reason, now);
         await database.SaveChangesAsync(cancellationToken);
-        database.PaymentReversalEvents.Add(new PaymentReversalEvent
+        RecordReversalEvent(payment, reversal, now);
+
+        var complementaryReversals = supplements.Select(item =>
+            (Payment: item, Reversal: CreateReversal(item, $"supplemental-reversal-{reversal.Id}-{item.Id}", actor, reason, now))).ToArray();
+        if (complementaryReversals.Length > 0)
         {
-            PaymentReversalId = reversal.Id,
-            FromStatusCode = null,
-            ToStatusCode = reversal.StatusCode,
-            SourceCode = payment.ProviderCode == "internal" ? "manual" : "pagbank",
-            OccurredAtUtc = now,
-        });
+            await database.SaveChangesAsync(cancellationToken);
+            foreach (var item in complementaryReversals)
+                RecordReversalEvent(item.Payment, item.Reversal, now);
+        }
 
         if (payment.ProviderCode == "pagbank")
         {
@@ -391,7 +387,59 @@ public sealed class CashManagementService(
         }
 
         if (appointment.PaymentDeferred) { appointment.UpdatedAtUtc = now; appointment.RowVersion++; }
-        var date = await OperationalDateAsync(now, cancellationToken);
+        RecordReversalLedger(payment, reversal, originals[payment.Id], appointment, actor, reason, previousAppointmentStatus, operationalDate, now);
+        foreach (var item in complementaryReversals)
+            RecordReversalLedger(item.Payment, item.Reversal, originals[item.Payment.Id], appointment, actor, reason, previousAppointmentStatus, operationalDate, now);
+        await database.SaveChangesAsync(cancellationToken);
+        if (transaction is not null) await transaction.CommitAsync(cancellationToken);
+        await audit.WriteAsync("payment.reversed", actor, "payment", payment.Id.ToString(CultureInfo.InvariantCulture),
+            new Dictionary<string, string>
+            {
+                ["appointmentId"] = appointment.Id.ToString(CultureInfo.InvariantCulture),
+                ["provider"] = payment.ProviderCode,
+                ["previousAppointmentStatus"] = previousAppointmentStatus,
+                ["newAppointmentStatus"] = appointment.StatusCode
+            }, cancellationToken);
+        return MapReversal(reversal, appointment.StatusCode);
+    }
+
+    private PaymentReversal CreateReversal(Payment payment, string key, ulong actor, string reason, DateTime now)
+    {
+        var isInternal = payment.ProviderCode == "internal";
+        var reversal = new PaymentReversal
+        {
+            PaymentId = payment.Id,
+            RequestedByAccountId = actor,
+            StatusCode = isInternal ? "confirmed" : "pending",
+            Reason = reason,
+            IdempotencyKey = key,
+            RequestedAtUtc = now,
+            CompletedAtUtc = isInternal ? now : null,
+            RowVersion = 1,
+        };
+        database.PaymentReversals.Add(reversal);
+        payment.ReversalReason = reason;
+        payment.ReversalRequestedAtUtc = now;
+        payment.ReversedByAccountId = actor;
+        payment.StatusCode = isInternal ? "reversed" : "reversal_pending";
+        payment.UpdatedAtUtc = now;
+        payment.RowVersion++;
+        return reversal;
+    }
+
+    private void RecordReversalEvent(Payment payment, PaymentReversal reversal, DateTime now) =>
+        database.PaymentReversalEvents.Add(new PaymentReversalEvent
+        {
+            PaymentReversalId = reversal.Id,
+            FromStatusCode = null,
+            ToStatusCode = reversal.StatusCode,
+            SourceCode = payment.ProviderCode == "internal" ? "manual" : "pagbank",
+            OccurredAtUtc = now,
+        });
+
+    private void RecordReversalLedger(Payment payment, PaymentReversal reversal, IEnumerable<CashMovement> originals,
+        Appointment appointment, ulong actor, string reason, string previousAppointmentStatus, DateOnly date, DateTime now)
+    {
         foreach (var original in originals) database.CashMovements.Add(new CashMovement
         {
             OperationalDate = date.ToDateTime(TimeOnly.MinValue),
@@ -425,17 +473,6 @@ public sealed class CashManagementService(
             OccurredAtUtc = now,
             WasApplied = true,
         });
-        await database.SaveChangesAsync(cancellationToken);
-        if (transaction is not null) await transaction.CommitAsync(cancellationToken);
-        await audit.WriteAsync("payment.reversed", actor, "payment", payment.Id.ToString(CultureInfo.InvariantCulture),
-            new Dictionary<string, string>
-            {
-                ["appointmentId"] = appointment.Id.ToString(CultureInfo.InvariantCulture),
-                ["provider"] = payment.ProviderCode,
-                ["previousAppointmentStatus"] = previousAppointmentStatus,
-                ["newAppointmentStatus"] = appointment.StatusCode
-            }, cancellationToken);
-        return MapReversal(reversal, appointment.StatusCode);
     }
 
     public async Task RecordPaymentReceivedAsync(Payment payment, ulong? actor, DateTime occurredAtUtc, CancellationToken cancellationToken,
@@ -471,7 +508,9 @@ public sealed class CashManagementService(
             AppointmentId = payment.AppointmentId,
             PaymentId = payment.Id,
             ResponsibleAccountId = actor,
-            Description = $"Pagamento do atendimento {appointmentNumber}",
+            Description = payment.IsSupplemental
+                ? $"Pagamento complementar do atendimento {appointmentNumber}"
+                : $"Pagamento do atendimento {appointmentNumber}",
             IdempotencyKey = $"payment-received-{payment.Id}-{index + 1}",
             OccurredAtUtc = occurredAtUtc,
             AfterClosure = false,
@@ -485,6 +524,8 @@ public sealed class CashManagementService(
         var day = date.ToDateTime(TimeOnly.MinValue);
         IQueryable<CashMovement> query = database.CashMovements.AsNoTracking().Where(item => item.OperationalDate == day)
             .Include(item => item.Appointment!).ThenInclude(item => item.PatientAccount)
+            .Include(item => item.Appointment!).ThenInclude(item => item.Specialty)
+            .Include(item => item.Appointment!).ThenInclude(item => item.AppointmentType).ThenInclude(item => item.Specialty)
             .Include(item => item.Payment)
             .Include(item => item.ResponsibleAccount);
         if (method is not null) query = query.Where(item => item.MethodCode == method);
@@ -559,8 +600,18 @@ public sealed class CashManagementService(
     private static CashMovementResponse Map(CashMovement item) => new(item.Id, DateOnly.FromDateTime(item.OperationalDate), item.DirectionCode,
         item.TypeCode, item.MethodCode, item.Amount, item.AppointmentId, item.Appointment?.AppointmentNumber, item.PaymentId,
         item.RelatedMovementId, item.Appointment?.PatientAccount.FullName, item.ResponsibleAccount?.FullName,
-        item.CardLastFour ?? item.Payment?.CardLastFour, item.AuthorizationReference ?? item.Payment?.AuthorizationReference, item.Description,
-        item.Reason, DateTime.SpecifyKind(item.OccurredAtUtc, DateTimeKind.Utc), item.AfterClosure);
+        item.CardLastFour ?? item.Payment?.CardLastFour, item.AuthorizationReference ?? item.Payment?.AuthorizationReference, CashDescription(item),
+        item.Reason, DateTime.SpecifyKind(item.OccurredAtUtc, DateTimeKind.Utc), item.AfterClosure,
+        item.TypeCode == "payment_received" && item.Payment is { IsSupplemental: true } ? item.Payment.SupplementalServices : null);
+
+    private static string CashDescription(CashMovement item)
+    {
+        if (item.TypeCode is not ("payment_received" or "payment_reversal") || item.Appointment is not { } appointment)
+            return item.Description;
+
+        var specialty = appointment.Specialty?.Name ?? appointment.AppointmentType?.Specialty?.Name;
+        return string.IsNullOrWhiteSpace(specialty) ? item.Description : $"{item.Description} · {specialty}";
+    }
 
     private static PaymentReversalResponse MapReversal(PaymentReversal item, string appointmentStatus) => new(item.Id, item.PaymentId, item.Payment.AppointmentId,
         item.StatusCode, item.Payment.StatusCode, item.RequestedAtUtc, item.CompletedAtUtc,

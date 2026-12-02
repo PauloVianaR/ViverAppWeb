@@ -23,7 +23,7 @@ public sealed class AdministratorExperienceService(ViverAppDbContext database, M
         "appointments.reschedule_cutoff_hours", "appointments.slot_interval_minutes", "appointments.patient_daily_limit",
         "appointments.default_consultation_minutes", "appointments.default_examination_minutes", "appointments.default_surgery_minutes",
         "appointments.default_procedure_minutes", "appointments.default_specialty_id", "manager.appointment_types_enabled", "manager.professional_schedules_enabled",
-        "manager.professional_services_enabled", "manager.point_discounts_enabled", "appointments.point_discount_max_percent", AppointmentAdjustments.SurchargeLimitKey, AppointmentAdjustments.SingleDurationKey,
+        "manager.professional_services_enabled", "manager.point_discounts_enabled", AppointmentProceduresService.ManagerSettingKey, "appointments.point_discount_max_percent", AppointmentAdjustments.SurchargeLimitKey, AppointmentAdjustments.SingleDurationKey,
         "professional.patient_scheduling_enabled", "premium.manager_can_manage", "manager.medical_records_write_enabled",
         "cash.manager_can_reopen", "cash.manager_can_view_cumulative_totals", PatientRegistrationPolicy.AllowWithoutCpfKey, AppointmentNoShowPolicy.AllowPendingKey, AdministratorAccountService.WelcomeEmailKey,
         "appointments.interval_minutes", "communications.email_enabled", "communications.sms_enabled", "premium.manager_can_decide",
@@ -136,10 +136,10 @@ public sealed class AdministratorExperienceService(ViverAppDbContext database, M
         var paymentEvolutionRows = await paid.GroupBy(x => new { x.PaidAtUtc!.Value.Year, x.PaidAtUtc.Value.Month, Method = x.MethodCode ?? "not_informed" })
             .Select(g => new { g.Key.Year, g.Key.Month, g.Key.Method, Value = g.Sum(x => x.Amount) })
             .OrderBy(x => x.Year).ThenBy(x => x.Month).ToListAsync(ct);
-        var paymentLocationTrendRows = await paid.GroupBy(x => new { x.PaidAtUtc!.Value.Year, x.PaidAtUtc.Value.Month, x.AppointmentNavigation.PaymentLocationCode })
+        var paymentLocationTrendRows = await paid.GroupBy(x => new { x.PaidAtUtc!.Value.Year, x.PaidAtUtc.Value.Month, PaymentLocationCode = x.IsSupplemental ? "clinic" : x.AppointmentNavigation.PaymentLocationCode })
             .Select(g => new { g.Key.Year, g.Key.Month, Location = g.Key.PaymentLocationCode, Count = g.Count() })
             .OrderBy(x => x.Year).ThenBy(x => x.Month).ToListAsync(ct);
-        var paymentLocationRows = await paid.GroupBy(x => x.AppointmentNavigation.PaymentLocationCode)
+        var paymentLocationRows = await paid.GroupBy(x => x.IsSupplemental ? "clinic" : x.AppointmentNavigation.PaymentLocationCode)
             .Select(g => new { Label = g.Key, Value = g.Sum(x => x.Amount), Count = g.Count() }).OrderByDescending(x => x.Count).ToListAsync(ct);
         var statusRows = await query.GroupBy(x => x.StatusCode).Select(g => new { Label = g.Key, Count = g.Count() }).OrderByDescending(x => x.Count).ToListAsync(ct);
         var methodRows = await paid.GroupBy(x => x.MethodCode ?? "not_informed").Select(g => new { Label = g.Key, Value = g.Sum(x => x.Amount), Count = g.Count() }).OrderByDescending(x => x.Value).ToListAsync(ct);
@@ -230,7 +230,7 @@ public sealed class AdministratorExperienceService(ViverAppDbContext database, M
 
     public async Task<IReadOnlyList<AdministratorSettingResponse>> SettingsAsync(CancellationToken ct) =>
         await database.ApplicationSettings.AsNoTracking().Where(x => !x.IsSecret && EditableSettings.Contains(x.SettingKey)).OrderBy(x => x.SettingKey)
-            .Select(x => new AdministratorSettingResponse(x.SettingKey, x.ValueJson, x.Description, x.UpdatedAtUtc, x.RowVersion)).ToListAsync(ct);
+            .Select(x => new AdministratorSettingResponse(x.SettingKey, x.ValueJson, x.Description, x.UpdatedAtUtc, x.RowVersion, IsBooleanSetting(x.SettingKey))).ToListAsync(ct);
 
     public async Task<AdministratorSettingResponse> UpdateSettingAsync(ulong actor, string key, AdministratorSettingUpdateRequest request, CancellationToken ct)
     {
@@ -257,7 +257,7 @@ public sealed class AdministratorExperienceService(ViverAppDbContext database, M
         await audit.WriteAsync("administrator.setting.updated", actor, "application_setting", key,
             new Dictionary<string, string> { ["before"] = before, ["after"] = setting.ValueJson }, ct);
         if (transaction is not null) await transaction.CommitAsync(ct);
-        return new(setting.SettingKey, setting.ValueJson, setting.Description, setting.UpdatedAtUtc, setting.RowVersion);
+        return new(setting.SettingKey, setting.ValueJson, setting.Description, setting.UpdatedAtUtc, setting.RowVersion, IsBooleanSetting(key));
     }
 
     public async Task<IReadOnlyList<AdministratorPremiumPlanResponse>> PremiumPlansAsync(CancellationToken ct) => await database.PremiumPlans.AsNoTracking()
@@ -389,16 +389,18 @@ public sealed class AdministratorExperienceService(ViverAppDbContext database, M
 
     private async Task<TimeZoneInfo> TimezoneAsync(CancellationToken ct) { var name = await database.Clinics.Select(x => x.TimezoneName).SingleOrDefaultAsync(ct) ?? "America/Sao_Paulo"; return TimeZoneInfo.FindSystemTimeZoneById(name); }
     private static DateTime ToUtc(DateOnly date, TimeZoneInfo timezone) => TimeZoneInfo.ConvertTimeToUtc(DateTime.SpecifyKind(date.ToDateTime(TimeOnly.MinValue), DateTimeKind.Unspecified), timezone);
-    private static void ValidateSetting(string key, JsonElement value)
-    {
-        if (key is "web.maintenance_mode" or "web.desktop_sidebar_enabled" or "appointments.allow_clinic_payment" or "appointments.online_calls_enabled" or "communications.email_enabled" or "communications.sms_enabled" or "premium.manager_can_decide"
+    private static bool IsBooleanSetting(string key) => key is "web.maintenance_mode" or "web.desktop_sidebar_enabled" or "appointments.allow_clinic_payment" or "appointments.online_calls_enabled" or "communications.email_enabled" or "communications.sms_enabled" or "premium.manager_can_decide"
             or "manager.appointment_types_enabled" or "manager.professional_schedules_enabled" or "manager.professional_services_enabled" or "professional.patient_scheduling_enabled"
             or "premium.manager_can_manage" or "manager.medical_records_write_enabled" or "manager.point_discounts_enabled"
             or "cash.manager_can_reopen" or "cash.manager_can_view_cumulative_totals" or "appointments.allow_elapsed_same_day_booking"
             or PatientRegistrationPolicy.AllowWithoutCpfKey
             or AppointmentNoShowPolicy.AllowPendingKey or AppointmentAdjustments.SingleDurationKey
-            or AdministratorAccountService.WelcomeEmailKey
-            or "appointments.arrival_notifications_enabled" or "appointments.arrival_popup_enabled" or "appointments.arrival_sound_enabled" or "appointments.arrival_mark_read_on_open")
+            or AdministratorAccountService.WelcomeEmailKey or AppointmentProceduresService.ManagerSettingKey
+            or "appointments.arrival_notifications_enabled" or "appointments.arrival_popup_enabled" or "appointments.arrival_sound_enabled" or "appointments.arrival_mark_read_on_open";
+
+    private static void ValidateSetting(string key, JsonElement value)
+    {
+        if (IsBooleanSetting(key))
         { if (value.ValueKind is not (JsonValueKind.True or JsonValueKind.False)) throw new JsonException(); return; }
         if (key == "appointments.arrival_sound_key")
         { if (value.ValueKind != JsonValueKind.String || value.GetString() is not "soft_chime") throw new JsonException(); return; }

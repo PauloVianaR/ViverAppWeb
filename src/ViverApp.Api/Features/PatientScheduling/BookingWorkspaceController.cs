@@ -39,7 +39,10 @@ public sealed class BookingWorkspaceController(ViverAppDbContext database, Manag
     [HttpGet("options")]
     public async Task<BookingWorkspaceOptions> Options(CancellationToken ct)
     {
-        var specialties = await database.Specialties.AsNoTracking().Where(x => x.IsActive)
+        var specialties = await database.Specialties.AsNoTracking().Where(x => x.IsActive
+            && x.ProfessionalSpecialties.Any(link => link.ProfessionalAccount.Account.StatusCode == "active"
+                && (link.ProfessionalAccount.Account.RoleCode == ViverAppRoles.Doctor
+                    || link.ProfessionalAccount.Account.RoleCode == ViverAppRoles.Psychologist)))
             .OrderBy(x => x.Name).Select(x => new BookingWorkspaceSpecialty(x.Id, x.Name)).ToArrayAsync(ct);
         var value = await database.ApplicationSettings.AsNoTracking()
             .Where(x => x.SettingKey == "appointments.default_specialty_id" && !x.IsSecret)
@@ -57,7 +60,8 @@ public sealed class BookingWorkspaceController(ViverAppDbContext database, Manag
     public async Task<object> ProfessionalSpecialties(ulong id, CancellationToken ct)
     {
         if (Professional && id != Actor) throw new AdministratorRuleException(404, "Profissional não encontrado.");
-        var primary = await database.ProfessionalSpecialties.AsNoTracking().Where(x => x.ProfessionalAccountId == id && x.Specialty.IsActive)
+        var primary = await database.ProfessionalSpecialties.AsNoTracking().Where(x => x.ProfessionalAccountId == id && x.Specialty.IsActive
+            && x.ProfessionalAccount.Account.StatusCode == "active")
             .OrderByDescending(x => x.IsPrimary).Select(x => (uint?)x.SpecialtyId).FirstOrDefaultAsync(ct);
         return new { primarySpecialtyId = primary };
     }
