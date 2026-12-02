@@ -14,7 +14,7 @@
 {
     <nav class="patient-actions" aria-label="Páginas de usuários">
         <button type="button" class="button button--secondary" disabled="@(Busy || UserPage <= 1)" @onclick="()=>ChangePage(-1)">Anterior</button>
-        <span>Página @UserPage de @((Users.TotalCount + Users.PageSize - 1) / Users.PageSize)</span>
+        <span>Página @UserPage de @Users.TotalPages</span>
         <button type="button" class="button button--secondary" disabled="@(Busy || UserPage * Users.PageSize >= Users.TotalCount)" @onclick="()=>ChangePage(1)">Próxima</button>
     </nav>
 }

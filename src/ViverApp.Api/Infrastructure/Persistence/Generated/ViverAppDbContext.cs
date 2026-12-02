@@ -1052,6 +1052,7 @@ public partial class ViverAppDbContext : DbContext
                 .HasMaxLength(20)
                 .HasColumnName("category_code");
             entity.Property(e => e.DurationMinutes).HasColumnName("duration_minutes");
+            entity.Property(e => e.IsAddedAfterBooking).HasColumnName("is_added_after_booking");
             entity.Property(e => e.NameSnapshot)
                 .HasMaxLength(120)
                 .HasColumnName("name_snapshot");
@@ -2437,6 +2438,8 @@ public partial class ViverAppDbContext : DbContext
 
             entity.HasIndex(e => new { e.AppointmentId, e.CreatedAtUtc }, "ix_payments_appointment_created");
 
+            entity.HasIndex(e => new { e.AppointmentId, e.IsSupplemental, e.StatusCode }, "ix_payments_appointment_supplemental");
+
             entity.HasIndex(e => new { e.ConfirmedByAccountId, e.PaidAtUtc }, "ix_payments_confirmer");
 
             entity.HasIndex(e => e.ProviderReferenceAppointmentId, "ix_payments_provider_reference");
@@ -2490,6 +2493,7 @@ public partial class ViverAppDbContext : DbContext
                 .IsFixedLength()
                 .HasColumnName("currency_code");
             entity.Property(e => e.IdempotencyKey).HasColumnName("idempotency_key");
+            entity.Property(e => e.IsSupplemental).HasColumnName("is_supplemental");
             entity.Property(e => e.LastReconciledAtUtc)
                 .HasMaxLength(6)
                 .HasColumnName("last_reconciled_at_utc");
@@ -2540,6 +2544,9 @@ public partial class ViverAppDbContext : DbContext
                 .HasDefaultValueSql("'pending'")
                 .HasColumnName("status_code");
             entity.Property(e => e.SupersedesPaymentId).HasColumnName("supersedes_payment_id");
+            entity.Property(e => e.SupplementalServices)
+                .HasMaxLength(2500)
+                .HasColumnName("supplemental_services");
             entity.Property(e => e.UpdatedAtUtc)
                 .HasMaxLength(6)
                 .HasColumnName("updated_at_utc");

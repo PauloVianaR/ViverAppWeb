@@ -496,6 +496,19 @@ Cada fase deve:
 
 **Validação:** build Release sem avisos; testes de agendamento, Web e persistência aprovados. O navegador integrado confirmou faixas consecutivas nos dois perfis, filtro de catálogo no Gestor, filtro de usuários no Admin e acréscimo no atendimento. Os dados sintéticos foram removidos. O teste do gatilho clínico depende do DEFINER ausente no MySQL local, já registrado nas pendências.
 
+## Fase 37 — Procedimentos adicionais e configuração administrativa
+
+**Branch** · `codex/fase-37-procedimentos-e-configuracoes`
+
+- O agendamento exibe especialidades com profissional clínico ativo vinculado. O cadastro administrativo só salva especialidades secundárias selecionadas expressamente.
+- Admin e Gestor podem acrescentar serviços ativos da especialidade em atendimentos abertos, preservando o horário. A configuração do Gestor vem habilitada.
+- No atendimento em aberto financeiramente, os itens são somados ao valor a receber. No atendimento já quitado, a diferença é registrada com uma ou mais formas de pagamento no caixa do dia. Os recebimentos aparecem pelo mesmo número de atendimento. O cancelamento do pagamento reverte os recebimentos vinculados e preserva as entradas originais.
+- A migration 0068 foi aplicada ao MySQL 8.0.41 local e o modelo EF foi regenerado. Rótulos administrativos foram reparados, valores foram preservados e a interface busca por nome ou chave e exibe checkboxes nos campos booleanos.
+- As listas paginadas exibem a página atual e o total de páginas.
+- **Ajustes na mesma fase.** O modal Editar procedimentos ordena os itens marcados primeiro. Os incluídos pelo modal podem ser removidos quando o atendimento aguarda pagamento ou quando for de Convênio ainda aberto. Em desktop, o pagamento complementar fica ao lado da lista. A migration 0069 preserva a origem dos itens e guarda os nomes por recebimento. No caixa e na impressão, esses nomes aparecem em Observação e a especialidade aparece na descrição de pagamentos e estornos.
+
+**Validação:** a inclusão antes e depois do pagamento, o caixa filtrado pelo atendimento e o estorno dos recebimentos complementares foram testados no MySQL local. No navegador integrado foram conferidos o modal de Gestor e Admin, a inclusão de serviço pendente, a lista de especialidades, a troca da especialidade principal, a paginação e as configurações em desktop, tablet e celular. A validação do gatilho do prontuário preserva a pendência local do DEFINER.
+
 ## Marcos sugeridos
 
 - **Marco A — Base confiável:** Fases 0 a 4.

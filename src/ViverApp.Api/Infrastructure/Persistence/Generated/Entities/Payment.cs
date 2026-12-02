@@ -73,6 +73,10 @@ public partial class Payment
 
     public string? AuthorizationReference { get; set; }
 
+    public bool IsSupplemental { get; set; }
+
+    public string? SupplementalServices { get; set; }
+
     public virtual Appointment? Appointment { get; set; }
 
     public virtual Appointment Appointment1 { get; set; } = null!;

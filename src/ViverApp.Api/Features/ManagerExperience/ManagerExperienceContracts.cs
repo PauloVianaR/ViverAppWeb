@@ -15,7 +15,7 @@ public sealed record ManagerProfileResponse(ulong AccountId, string FullName, st
 public sealed record ManagerDoctorOption(ulong AccountId, string FullName, string LicenseLabel);
 public sealed record ManagerCapabilitiesResponse(bool AppointmentTypesEnabled, bool DoctorSchedulesEnabled, bool ProfessionalServicesEnabled,
     bool PremiumManagementEnabled, bool MedicalRecordWriteEnabled, bool CashReopeningEnabled,
-    bool CashCumulativeTotalsEnabled, bool PointDiscountsEnabled, decimal PointDiscountMaxPercent);
+    bool CashCumulativeTotalsEnabled, bool PointDiscountsEnabled, decimal PointDiscountMaxPercent, bool AppointmentProceduresEnabled = true);
 public sealed record ManagerServiceOption(uint Id, string Name, string? Description, string CategoryCode, string ModalityCode,
     ushort DurationMinutes, decimal BasePrice, bool RequiresPayment, uint SpecialtyId = 0);
 public sealed record ManagerReportMetadata(bool Exists, string? StatusCode, uint VersionCount, DateTime? PublishedAtUtc);

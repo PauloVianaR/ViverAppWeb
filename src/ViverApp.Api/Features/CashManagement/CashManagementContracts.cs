@@ -45,7 +45,8 @@ public sealed record CashMovementResponse(
     string Description,
     string? Reason,
     DateTime OccurredAtUtc,
-    bool AfterClosure);
+    bool AfterClosure,
+    string? SupplementalServices = null);
 
 public sealed record CashClosureResponse(
     ulong Id,

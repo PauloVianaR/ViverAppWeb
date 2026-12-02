@@ -131,10 +131,13 @@ else
                             </article>
                         }
                     </div>
-                    @if (AppointmentReports.Count < AppointmentReportTotal)
-                    {
-                        <button type="button" class="button button--secondary" disabled="@Busy" @onclick="LoadMoreAppointmentReportsAsync">Carregar mais atendimentos</button>
-                    }
+                    <div class="patient-pagination">
+                        <span>Página @AppointmentReportPage de @WebPagination.Count(AppointmentReportTotal, AppointmentReportPageSize)</span>
+                        @if (AppointmentReports.Count < AppointmentReportTotal)
+                        {
+                            <button type="button" class="button button--secondary" disabled="@Busy" @onclick="LoadMoreAppointmentReportsAsync">Carregar mais atendimentos</button>
+                        }
+                    </div>
                 }
             }
             else if (ActiveTab == RecordTab.Clinical)
@@ -258,6 +261,7 @@ else
     private readonly List<WebMedicalRecordAppointmentOption> Appointments = [];
     private readonly List<WebMedicalRecordAppointmentReport> AppointmentReports = [];
     private readonly HashSet<ulong> ExpandedAppointments = [];
+    private const int AppointmentReportPageSize = 50;
     private int AppointmentReportPage, AppointmentReportTotal;
     private readonly List<WebMedicalRecordDocument> Documents = [];
     private readonly List<WebMedicalRecordAccessEvent> AccessEvents = [];
@@ -304,10 +308,10 @@ else
     private async Task LoadAppointmentReportsAsync(bool append=false)
     {
         var nextPage=append?AppointmentReportPage+1:1;
-        var data=await Get<WebMedicalRecordPage<WebMedicalRecordAppointmentReport>>($"api/v1/medical-records/patients/{PatientId}/appointment-reports?page={nextPage}&pageSize=50");
+        var data=await Get<WebMedicalRecordPage<WebMedicalRecordAppointmentReport>>($"api/v1/medical-records/patients/{PatientId}/appointment-reports?page={nextPage}&pageSize={AppointmentReportPageSize}");
         if(!append)AppointmentReports.Clear();
         AppointmentReports.AddRange(data?.Items??[]);
-        AppointmentReportPage=nextPage;
+        AppointmentReportPage=data?.Page??nextPage;
         AppointmentReportTotal=data?.Total??0;
     }
     private void ToggleAppointment(ulong appointmentId)

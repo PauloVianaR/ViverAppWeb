@@ -30,7 +30,7 @@ else if (Data is not null)
     }
     @if (Data.TotalCount > 24)
     {
-        <nav class="patient-pagination" aria-label="Páginas de aniversariantes"><button class="button button--secondary" disabled="@(Page == 1 || Busy)" @onclick="Previous">Anterior</button><span>Página @Page</span><button class="button button--secondary" disabled="@(Busy || Page * 24 >= Data.TotalCount)" @onclick="Next">Próxima</button></nav>
+        <nav class="patient-pagination" aria-label="Páginas de aniversariantes"><button class="button button--secondary" disabled="@(Page == 1 || Busy)" @onclick="Previous">Anterior</button><span>Página @Page de @WebPagination.Count(Data.TotalCount, Data.PageSize)</span><button class="button button--secondary" disabled="@(Busy || Page * 24 >= Data.TotalCount)" @onclick="Next">Próxima</button></nav>
     }
 }
 @code {

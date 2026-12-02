@@ -1,0 +1,68 @@
+.procedure-options {
+    display: grid;
+    gap: .35rem;
+    max-height: 17rem;
+    overflow: auto;
+}
+
+.procedure-option {
+    display: grid;
+    grid-template-columns: auto minmax(0, 1fr) auto;
+    gap: .65rem;
+    align-items: center;
+    padding: .55rem;
+    border: 1px solid var(--color-border);
+    border-radius: .45rem;
+    cursor: pointer;
+}
+
+.procedure-option input {
+    width: 1.15rem;
+    height: 1.15rem;
+}
+
+.procedure-option small {
+    display: block;
+}
+
+.procedure-dialog {
+    --procedure-dialog-top: clamp(1rem, 8dvh, 4rem);
+    margin-block: var(--procedure-dialog-top) auto;
+    max-block-size: calc(100dvh - var(--procedure-dialog-top) - 1rem);
+}
+
+.procedure-total {
+    min-block-size: 1.5em;
+}
+
+.procedure-payment--empty {
+    display: none;
+}
+
+@media (min-width: 1024px) {
+    .procedure-dialog--payment {
+        width: min(68rem, calc(100vw - 2rem));
+    }
+
+    .procedure-dialog--payment .procedure-layout {
+        display: grid;
+        grid-template-columns: repeat(2, minmax(0, 1fr));
+        align-items: start;
+        gap: 1.2rem;
+    }
+
+    .procedure-payment {
+        block-size: min(28rem, 56dvh);
+        overflow-y: auto;
+        border-inline-start: 1px solid var(--color-border);
+        padding-inline: 1rem .25rem;
+    }
+
+    .procedure-payment--empty {
+        display: block;
+    }
+
+    .procedure-payment h3 {
+        margin-block: 0 .5rem;
+    }
+}

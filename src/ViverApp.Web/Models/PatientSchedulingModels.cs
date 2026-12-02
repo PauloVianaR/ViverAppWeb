@@ -1,6 +1,15 @@
 namespace ViverApp.Web;
 
-public sealed record WebPage<T>(IReadOnlyList<T> Items, int Page, int PageSize, int TotalCount);
+public sealed record WebPage<T>(IReadOnlyList<T> Items, int Page, int PageSize, int TotalCount)
+{
+    public int TotalPages => WebPagination.Count(TotalCount, PageSize);
+}
+
+public static class WebPagination
+{
+    public static int Count(int totalCount, int pageSize) =>
+        totalCount < 1 || pageSize < 1 ? 1 : (totalCount - 1) / pageSize + 1;
+}
 
 public sealed record WebSpecialty(uint Id, string Name, bool IsActive, ulong RowVersion);
 

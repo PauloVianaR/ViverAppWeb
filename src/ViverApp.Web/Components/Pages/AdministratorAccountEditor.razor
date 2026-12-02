@@ -46,7 +46,7 @@ else if (Ready)
                 <div class="field"><label for="account-primary">Especialidade principal</label><select id="account-primary" value="@Primary" @onchange="PrimaryChanged" required><option value="0">Selecione</option>@foreach (var specialty in Options?.Specialties ?? []) { <option value="@specialty.Id">@specialty.Name</option> }</select></div>
                 <div class="field admin-account-full"><label for="account-bio">Apresentação profissional</label><textarea id="account-bio" @bind="Biography" rows="3" maxlength="4000"></textarea></div>
             </div>
-            <details class="admin-account-section"><summary>Outras especialidades</summary><div class="admin-specialty-list">@foreach (var specialty in Options?.Specialties ?? []) { <label><input type="checkbox" checked="@Specialties.Contains(specialty.Id)" disabled="@(specialty.Id == Primary)" @onchange="e=>ToggleSpecialty(specialty.Id,e.Value is true)" /><span>@specialty.Name</span></label> }</div></details>
+            <details class="admin-account-section"><summary>Outras especialidades</summary><div class="admin-specialty-list">@foreach (var specialty in Options?.Specialties ?? []) { <label><input type="checkbox" checked="@(specialty.Id == Primary || Specialties.Contains(specialty.Id))" disabled="@(specialty.Id == Primary)" @onchange="e=>ToggleSpecialty(specialty.Id,e.Value is true)" /><span>@specialty.Name</span></label> }</div></details>
             </fieldset>
         }
         @if (Item is null)
@@ -91,9 +91,8 @@ else if (Ready)
         if (!IsProfessional) return;
         var key = RoleCode == "psychologist" ? "Psicologia" : "Oftalmologia";
         Primary = Options?.Specialties.FirstOrDefault(s => s.Name.Equals(key, StringComparison.OrdinalIgnoreCase))?.Id ?? 0;
-        if (Primary > 0) Specialties.Add(Primary);
     }
-    private void PrimaryChanged(ChangeEventArgs e) { Primary = uint.TryParse(e.Value?.ToString(), out var id) ? id : 0; if (Primary > 0) Specialties.Add(Primary); }
+    private void PrimaryChanged(ChangeEventArgs e) => Primary = uint.TryParse(e.Value?.ToString(), out var id) ? id : 0;
     private void ToggleSpecialty(uint id, bool selected) { if (selected) Specialties.Add(id); else if (id != Primary) Specialties.Remove(id); }
     protected override async Task Load()
     {
@@ -119,7 +118,7 @@ else if (Ready)
         var p = data.Professional;
         Title = p?.Registration.ProfessionalTitle ?? (RoleCode == "psychologist" ? "Psic." : "Dr."); License = p?.Registration.LicenseNumber ?? ""; LicenseState = p?.Registration.LicenseStateCode ?? "";
         Experience = p?.Registration.YearsExperience ?? 0; Duration = p?.DefaultAppointmentDurationMinutes ?? 10; Biography = p?.Biography ?? ""; Primary = p?.Registration.PrimarySpecialtyId ?? 0;
-        Specialties.Clear(); if (p is not null) foreach (var id in p.SpecialtyIds) Specialties.Add(id);
+        Specialties.Clear(); if (p is not null) foreach (var id in p.SpecialtyIds.Where(id => id != Primary)) Specialties.Add(id);
     }
     private Task PostalChanged(ChangeEventArgs e)
     {
@@ -136,7 +135,7 @@ else if (Ready)
     {
         var hasAddress = new[] { Postal, Street, Number, Complement, District, City, State }.Any(s => !string.IsNullOrWhiteSpace(s));
         var patient = RoleCode == "patient" ? new AdminPatientData(Empty(PreferredName), Empty(Notes), hasAddress ? new(Empty(Postal), Empty(Street), Empty(Number), Empty(Complement), Empty(District), Empty(City), Empty(State)) : null) : null;
-        var professional = IsProfessional ? new AdminProfessionalData(new(Title, LicenseState, License, Experience, Primary), Empty(Biography), Duration, Specialties.Order().ToArray(), Item?.Data.Professional?.RowVersion) : null;
+        var professional = IsProfessional ? new AdminProfessionalData(new(Title, LicenseState, License, Experience, Primary), Empty(Biography), Duration, Specialties.Append(Primary).Distinct().Order().ToArray(), Item?.Data.Professional?.RowVersion) : null;
         var data = new AdminAccountData(FullName.Trim(), Empty(Email), Empty(Phone), Empty(Cpf), Birth.HasValue ? DateOnly.FromDateTime(Birth.Value) : null, patient, professional);
         if (Item is null)
         {

@@ -1,0 +1,228 @@
+@using static ViverApp.Web.ManagerLabels
+@inject WebBackendOptions Backend
+@inject NavigationManager Navigation
+@inject UiErrorNotifier Notifications
+
+<button type="button" class="button button--secondary" disabled="@(Busy || Disabled)" @onclick="Open">
+    <AppIcon Name="pencil" /> Editar procedimentos
+</button>
+
+<dialog id="@DialogId" class="patient-dialog patient-dialog--wide procedure-dialog @(AppointmentPaid ? "procedure-dialog--payment" : null)"
+        aria-labelledby="@($"{DialogId}-title")" @onclose="ResetQuoteRequest">
+    <h2 id="@($"{DialogId}-title")">Editar procedimentos</h2>
+    <div class="procedure-layout">
+        <div class="procedure-catalog">
+            <p>Marque os serviços a incluir ou desmarque os que podem ser removidos.</p>
+            @if (Options is not null)
+            {
+                <div class="field">
+                    <label for="@($"{DialogId}-search")">Pesquisar serviço</label>
+                    <input id="@($"{DialogId}-search")" type="search" @bind="Search" @bind:event="oninput" />
+                </div>
+                <div class="procedure-options">
+                    @foreach (var item in FilteredItems)
+                    {
+                        <label class="procedure-option" @key="item.Id">
+                            <input type="checkbox" checked="@Selected.Contains(item.Id)"
+                                disabled="@(Busy || !item.CanToggle || AddedCount >= 20 && !item.IsSelected && !Selected.Contains(item.Id))"
+                                @onchange="e => Toggle(item.Id, e.Value is true)" />
+                            <span><strong>@item.Name</strong><small>@Category(item.CategoryCode)@(!item.CanToggle ? " · Item fixo" : "")</small></span>
+                            <span>@(item.Price > 0 ? Money(item.Price) : "Sem cobrança")</span>
+                        </label>
+                    }
+                </div>
+                <p>@Selected.Count serviço(s) selecionado(s)</p>
+            }
+            <p class="procedure-total" role="status" aria-busy="@(QuotePending ? "true" : "false")">
+                @if (Quote is not null)
+                {
+                    <span>Novo total do atendimento <strong>@Money(Quote.Total)</strong></span>
+                }
+            </p>
+        </div>
+
+        @if (AppointmentPaid || Quote?.DueNow > 0)
+        {
+            <section class="procedure-payment @(Quote?.DueNow > 0 ? null : "procedure-payment--empty")"
+                     aria-labelledby="@($"{DialogId}-payment")" aria-busy="@(QuotePending ? "true" : "false")">
+                <h3 id="@($"{DialogId}-payment")">Confirmar pagamento complementar</h3>
+                @if (Quote?.DueNow > 0)
+                {
+                    <PaymentSplitEditor Portions="@PaymentRows" Total="@Quote.DueNow" TotalLabel="Valor complementar" />
+                }
+                else
+                {
+                    <p>@(Quote is null ? "Selecione os procedimentos para calcular o valor complementar." : "A seleção atual não gera pagamento complementar.")</p>
+                }
+            </section>
+        }
+    </div>
+    @if (Error is not null)
+    {
+        <p class="field-error" role="alert">@Error</p>
+    }
+    <div class="patient-actions">
+        <button type="button" class="button" disabled="@(Busy || QuotePending || Quote is null)" @onclick="Save">
+            @(Quote?.DueNow > 0 ? "Salvar e confirmar pagamento" : "Salvar alterações")
+        </button>
+        <button type="button" class="button button--secondary" disabled="@Busy" @onclick="Close">Voltar</button>
+    </div>
+</dialog>
+@code {
+    [Parameter, EditorRequired] public long AppointmentId { get; set; }
+    [Parameter, EditorRequired] public string ApiPrefix { get; set; } = "";
+    [Parameter, EditorRequired] public IJSObjectReference? Module { get; set; }
+    [Parameter] public EventCallback Saved { get; set; }
+    [Parameter] public bool Disabled { get; set; }
+    [Parameter] public bool AppointmentPaid { get; set; }
+
+    private sealed record ProcedureOption(uint Id, string Name, string CategoryCode, decimal Price, bool IsSelected, bool CanToggle);
+    private sealed record ProcedureOptions(ulong RowVersion, IReadOnlyList<ProcedureOption> Items);
+    private sealed record ProcedureQuote(decimal Total, decimal DueNow);
+    private sealed record ProcedureResult(ulong RowVersion, decimal Total, ulong? PaymentId);
+    private sealed class ProcedureUiException(string message) : Exception(message);
+
+    private ProcedureOptions? Options;
+    private ProcedureQuote? Quote;
+    private List<PaymentPortionEditor> PaymentRows = [];
+    private readonly HashSet<uint> Selected = [];
+    private readonly HashSet<uint> InitiallySelected = [];
+    private string? Error;
+    private string Search = "";
+    private string Key = "";
+    private bool Busy, QuotePending;
+    private long QuoteRevision;
+    private string DialogId => $"appointment-procedures-{AppointmentId}";
+    private string Path => $"{ApiPrefix}/appointments/{AppointmentId}/procedures";
+    private int AddedCount => Selected.Count(id => !InitiallySelected.Contains(id));
+    private IEnumerable<ProcedureOption> FilteredItems
+    {
+        get
+        {
+            var term = PatientSearchKey.Normalize(Search);
+            return (Options?.Items ?? []).Where(x => PatientSearchKey.Normalize(x.Name).Contains(term, StringComparison.Ordinal))
+                .OrderByDescending(x => Selected.Contains(x.Id)).ThenBy(x => x.Name, StringComparer.CurrentCultureIgnoreCase);
+        }
+    }
+
+    private Task Open() => Run(async () =>
+    {
+        ResetQuoteRequest();
+        Search = "";
+        Quote = null;
+        PaymentRows = [];
+        Options = await Send<ProcedureOptions>(Path, "GET", null);
+        InitiallySelected.Clear();
+        InitiallySelected.UnionWith(Options.Items.Where(x => x.IsSelected).Select(x => x.Id));
+        Selected.Clear();
+        Selected.UnionWith(InitiallySelected);
+        await Module!.InvokeVoidAsync("showDialog", DialogId);
+    });
+
+    private async Task Toggle(uint id, bool selected)
+    {
+        if (Busy || Options is null) return;
+        if (selected) Selected.Add(id);
+        else Selected.Remove(id);
+        Error = null;
+        Key = Guid.NewGuid().ToString("N");
+
+        var revision = ++QuoteRevision;
+        if (Selected.SetEquals(InitiallySelected))
+        {
+            QuotePending = false;
+            Quote = null;
+            PaymentRows = [];
+            return;
+        }
+
+        QuotePending = true;
+        try
+        {
+            var updated = await Send<ProcedureQuote>($"{Path}/quote", "POST", new
+            {
+                serviceIds = Selected.Except(InitiallySelected).Order().ToArray(),
+                removeServiceIds = InitiallySelected.Except(Selected).Order().ToArray(),
+                rowVersion = Options.RowVersion,
+            });
+            if (revision != QuoteRevision) return;
+
+            Quote = updated;
+            if (updated.DueNow <= 0) PaymentRows = [];
+            else if (PaymentRows.Count == 0) PaymentRows = [new() { Amount = updated.DueNow }];
+            else if (PaymentRows.Count == 1) PaymentRows[0].Amount = updated.DueNow;
+        }
+        catch (Exception exception)
+        {
+            if (revision != QuoteRevision) return;
+            Quote = null;
+            ShowError(exception);
+        }
+        finally
+        {
+            if (revision == QuoteRevision) QuotePending = false;
+        }
+    }
+
+    private Task Save() => Run(async () =>
+    {
+        if (QuotePending || Quote is null || Options is null) return;
+        if (Quote.DueNow > 0 && PaymentPortionEditor.Validate(PaymentRows, Quote.DueNow) is { } error)
+            throw new ProcedureUiException(error);
+        var portions = PaymentRows.Select(x => new
+        {
+            methodCode = x.MethodCode,
+            amount = x.Amount,
+            cardLastFour = x.IsCard ? x.CardLastFour : null,
+            authorizationReference = x.IsCard ? x.AuthorizationReference : null,
+        }).ToArray();
+        await Send<ProcedureResult>(Path, "POST",
+            new
+            {
+                serviceIds = Selected.Except(InitiallySelected).Order().ToArray(),
+                removeServiceIds = InitiallySelected.Except(Selected).Order().ToArray(),
+                rowVersion = Options.RowVersion,
+                allocations = portions,
+            }, Key);
+        await Close();
+        await Saved.InvokeAsync();
+        Notifications.Notify("Procedimentos do atendimento atualizados.");
+    });
+
+    private async Task<T> Send<T>(string path, string method, object? data, string? key = null)
+    {
+        var response = await Module!.InvokeAsync<PatientApiResult<T>>("request", Backend.BaseUrl.ToString(), path, method, data, key);
+        if (response.Status == 401) Navigation.NavigateTo("/acesso?estado=sessao-expirada", true);
+        if (!response.Ok || response.Data is null) throw new ProcedureUiException(UiErrorNotifier.Normalize(response.Error));
+        return response.Data;
+    }
+
+    private async Task Run(Func<Task> action)
+    {
+        if (Busy || Module is null) return;
+        Busy = true;
+        Error = null;
+        try { await action(); }
+        catch (Exception exception) { ShowError(exception); }
+        finally { Busy = false; }
+    }
+
+    private void ShowError(Exception exception)
+    {
+        Error = exception switch
+        {
+            ProcedureUiException => exception.Message,
+            JSException => "Não foi possível conectar. Confira sua conexão e tente novamente.",
+            _ => UiErrorNotifier.UnexpectedMessage,
+        };
+        Notifications.Show(Error);
+    }
+
+    private void ResetQuoteRequest()
+    {
+        QuoteRevision++;
+        QuotePending = false;
+    }
+
+    private async Task Close() => await Module!.InvokeVoidAsync("closeDialog", DialogId);
+}

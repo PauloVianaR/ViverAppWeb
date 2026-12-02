@@ -81,6 +81,20 @@ public sealed class AdministratorExperienceController(AdministratorExperienceSer
     public Task<AppointmentResponse> ApplySurcharge(ulong id, AppointmentSurchargeRequest request, CancellationToken ct) =>
         scheduling.ApplySurchargeForManagementAsync(Actor, id, request, ct);
 
+    [HttpGet("appointments/{id:long}/procedures")]
+    public Task<AppointmentProcedureOptions> ProcedureOptions(ulong id, [FromServices] AppointmentProceduresService procedures, CancellationToken ct) =>
+        procedures.OptionsAsync(Actor, id, ct);
+
+    [HttpPost("appointments/{id:long}/procedures/quote"), EnableRateLimiting(SecurityPolicyNames.AuthenticatedOperationRateLimit)]
+    public Task<AppointmentProcedureQuote> QuoteProcedures(ulong id, AppointmentProcedureQuoteRequest request,
+        [FromServices] AppointmentProceduresService procedures, CancellationToken ct) =>
+        procedures.QuoteAsync(Actor, id, request, ct);
+
+    [HttpPost("appointments/{id:long}/procedures"), EnableRateLimiting(SecurityPolicyNames.AuthenticatedOperationRateLimit)]
+    public Task<AppointmentProcedureResult> AddProcedures(ulong id, [FromHeader(Name = "Idempotency-Key")] string key,
+        AppointmentProcedureAddRequest request, [FromServices] AppointmentProceduresService procedures, CancellationToken ct) =>
+        procedures.AddAsync(Actor, id, key, request, ct);
+
     [HttpPost("appointments/{id:long}/point-discount"), EnableRateLimiting(SecurityPolicyNames.AuthenticatedOperationRateLimit)] public Task<AppointmentResponse> ApplyPointDiscount(ulong id, AppointmentPointDiscountRequest request, CancellationToken ct) => scheduling.ApplyPointDiscountForManagerAsync(Actor, id, request, ct);
     [HttpPost("appointments/{id:long}/arrival"), EnableRateLimiting(SecurityPolicyNames.AuthenticatedOperationRateLimit)] public Task<ArrivalResponse> RegisterArrival(ulong id, ArrivalRequest request, CancellationToken ct) => arrivals.RegisterAsync(Actor, id, request, ct);
     [HttpPost("appointments/{id:long}/arrival/cancel"), EnableRateLimiting(SecurityPolicyNames.AuthenticatedOperationRateLimit)] public Task<ArrivalResponse> CancelArrival(ulong id, ArrivalCancellationRequest request, CancellationToken ct) => arrivals.CancelAsync(Actor, id, request, ct);

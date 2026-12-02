@@ -110,6 +110,7 @@ builder.Services.AddScoped<ViverApp.Api.Features.ArrivalExperience.ArrivalExperi
 builder.Services.AddScoped<DoctorExperienceService>();
 builder.Services.AddScoped<DoctorExperienceExceptionFilter>();
 builder.Services.AddScoped<ManagerExperienceService>();
+builder.Services.AddScoped<AppointmentProceduresService>();
 builder.Services.AddScoped<ManagerExperienceExceptionFilter>();
 builder.Services.AddScoped<AdministratorExperienceService>();
 builder.Services.AddScoped<AdministratorAnalyticsExportService>();
