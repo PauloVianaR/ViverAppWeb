@@ -7,7 +7,7 @@
     <AppIcon Name="pencil" /> Editar procedimentos
 </button>
 
-<dialog id="@DialogId" class="patient-dialog patient-dialog--wide procedure-dialog @(AppointmentPaid || Quote?.DueNow > 0 ? "procedure-dialog--payment" : null)"
+<dialog id="@DialogId" class="patient-dialog patient-dialog--wide procedure-dialog @(ShowPaymentPanel ? "procedure-dialog--payment" : null)"
         aria-labelledby="@($"{DialogId}-title")" @onclose="ResetQuoteRequest">
     <h2 id="@($"{DialogId}-title")">Editar procedimentos</h2>
     <div class="procedure-layout">
@@ -41,11 +41,45 @@
             </p>
         </div>
 
-        @if (AppointmentPaid || Quote?.DueNow > 0)
+        @if (ShowPaymentPanel)
         {
-            <section class="procedure-payment @(Quote?.DueNow > 0 ? null : "procedure-payment--empty")"
+            <section class="procedure-payment @(ShowAdjustmentFields || Quote?.DueNow > 0 ? null : "procedure-payment--empty")"
                      aria-labelledby="@($"{DialogId}-payment")" aria-busy="@(QuotePending ? "true" : "false")">
                 <h3 id="@($"{DialogId}-payment")">Confirmar pagamento complementar</h3>
+                @if (ShowAdjustmentFields)
+                {
+                    <div class="procedure-adjustments">
+                        @if (Options!.DiscountAllowed)
+                        {
+                            <div class="procedure-adjustment">
+                                <label for="@($"{DialogId}-discount")">Desconto (máx. @Options.DiscountMaxPercent.ToString("0.##")%)</label>
+                                <div class="procedure-adjustment-fields">
+                                    <select aria-label="Unidade do desconto" @bind="DiscountKind" @bind:after="RefreshQuote">
+                                        <option value="percent">%</option><option value="amount">R$</option>
+                                    </select>
+                                    <input id="@($"{DialogId}-discount")" type="number" min="0" step="0.01" @bind="DiscountValue" @bind:after="RefreshQuote" />
+                                </div>
+                            </div>
+                        }
+                        <div class="procedure-adjustment">
+                            <label for="@($"{DialogId}-surcharge")">Acréscimo (máx. @Options.SurchargeMaxPercent.ToString("0.##")%)</label>
+                            <div class="procedure-adjustment-fields">
+                                <select aria-label="Unidade do acréscimo" @bind="SurchargeKind" @bind:after="RefreshQuote">
+                                    <option value="percent">%</option><option value="amount">R$</option>
+                                </select>
+                                <input id="@($"{DialogId}-surcharge")" type="number" min="0" step="0.01" @bind="SurchargeValue" @bind:after="RefreshQuote" />
+                            </div>
+                        </div>
+                    </div>
+                    @if (Quote is not null && Quote.ComplementaryBaseAmount > 0)
+                    {
+                        <dl class="procedure-adjustment-summary">
+                            <div><dt>@(Quote.ComplementaryBaseAmount == AddedBaseAmount ? "Subtotal dos novos serviços" : "Subtotal dos novos serviços após Premium")</dt><dd>@Money(Quote.ComplementaryBaseAmount)</dd></div>
+                            @if (Quote.DiscountAmount > 0) { <div><dt>Desconto complementar</dt><dd>-@Money(Quote.DiscountAmount)</dd></div> }
+                            @if (Quote.SurchargeAmount > 0) { <div><dt>Acréscimo complementar</dt><dd>+@Money(Quote.SurchargeAmount)</dd></div> }
+                        </dl>
+                    }
+                }
                 @if (Quote?.DueNow > 0)
                 {
                     <PaymentSplitEditor Portions="@PaymentRows" Total="@Quote.DueNow" TotalLabel="Valor complementar" />
@@ -77,8 +111,10 @@
     [Parameter] public bool AppointmentPaid { get; set; }
 
     private sealed record ProcedureOption(uint Id, string Name, string CategoryCode, decimal Price, bool IsSelected, bool CanToggle);
-    private sealed record ProcedureOptions(ulong RowVersion, IReadOnlyList<ProcedureOption> Items);
-    private sealed record ProcedureQuote(decimal Total, decimal DueNow);
+    private sealed record ProcedureOptions(ulong RowVersion, IReadOnlyList<ProcedureOption> Items,
+        bool CanCollectComplementaryPayment, bool DiscountAllowed, decimal DiscountMaxPercent, decimal SurchargeMaxPercent);
+    private sealed record ProcedureQuote(decimal Total, decimal DueNow, decimal ComplementaryBaseAmount, decimal DiscountAmount, decimal SurchargeAmount);
+    private sealed record ProcedureAdjustment(string KindCode, decimal Value);
     private sealed record ProcedureResult(ulong RowVersion, decimal Total, ulong? PaymentId);
     private sealed class ProcedureUiException(string message) : Exception(message);
 
@@ -91,10 +127,20 @@
     private string Search = "";
     private string Key = "";
     private bool Busy, QuotePending;
+    private string DiscountKind = "percent", SurchargeKind = "percent";
+    private decimal? DiscountValue = 0, SurchargeValue = 0;
     private long QuoteRevision;
     private string DialogId => $"appointment-procedures-{AppointmentId}";
     private string Path => $"{ApiPrefix}/appointments/{AppointmentId}/procedures";
     private int AddedCount => Selected.Count(id => !InitiallySelected.Contains(id));
+    private decimal AddedBaseAmount => (Options?.Items ?? []).Where(x => !x.IsSelected && Selected.Contains(x.Id)).Sum(x => x.Price);
+    private bool ShowPaymentPanel => AppointmentPaid || ShowAdjustmentFields || Quote?.DueNow > 0;
+    private bool ShowAdjustmentFields => Options?.CanCollectComplementaryPayment == true
+        && AddedBaseAmount > 0;
+    private ProcedureAdjustment? Discount => ShowAdjustmentFields && Options?.DiscountAllowed == true && DiscountValue is not (null or 0)
+        ? new(DiscountKind, DiscountValue.Value) : null;
+    private ProcedureAdjustment? Surcharge => ShowAdjustmentFields && SurchargeValue is not (null or 0)
+        ? new(SurchargeKind, SurchargeValue.Value) : null;
     private IEnumerable<ProcedureOption> FilteredItems
     {
         get
@@ -111,6 +157,8 @@
         Search = "";
         Quote = null;
         PaymentRows = [];
+        DiscountKind = SurchargeKind = "percent";
+        DiscountValue = SurchargeValue = 0;
         Options = await Send<ProcedureOptions>(Path, "GET", null);
         InitiallySelected.Clear();
         InitiallySelected.UnionWith(Options.Items.Where(x => x.IsSelected).Select(x => x.Id));
@@ -124,6 +172,13 @@
         if (Busy || Options is null) return;
         if (selected) Selected.Add(id);
         else Selected.Remove(id);
+        if (!ShowAdjustmentFields) DiscountValue = SurchargeValue = 0;
+        await RefreshQuote();
+    }
+
+    private async Task RefreshQuote()
+    {
+        if (Busy || Options is null) return;
         Error = null;
         Key = Guid.NewGuid().ToString("N");
 
@@ -144,6 +199,8 @@
                 serviceIds = Selected.Except(InitiallySelected).Order().ToArray(),
                 removeServiceIds = InitiallySelected.Except(Selected).Order().ToArray(),
                 rowVersion = Options.RowVersion,
+                discount = Discount,
+                surcharge = Surcharge,
             });
             if (revision != QuoteRevision) return;
 
@@ -183,6 +240,8 @@
                 removeServiceIds = InitiallySelected.Except(Selected).Order().ToArray(),
                 rowVersion = Options.RowVersion,
                 allocations = portions,
+                discount = Discount,
+                surcharge = Surcharge,
             }, Key);
         await Close();
         await Saved.InvokeAsync();

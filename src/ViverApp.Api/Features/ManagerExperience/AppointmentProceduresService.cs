@@ -16,22 +16,33 @@ using ViverApp.Api.Infrastructure.Persistence.Generated.Entities;
 namespace ViverApp.Api.Features.ManagerExperience;
 
 [JsonUnmappedMemberHandling(JsonUnmappedMemberHandling.Disallow)]
+public sealed record ProcedurePriceAdjustment(
+    [param: Required, RegularExpression("^(percent|amount)$")] string KindCode,
+    [param: Range(typeof(decimal), "0.01", "99999999", ParseLimitsInInvariantCulture = true, ConvertValueInInvariantCulture = true)] decimal Value);
+
+[JsonUnmappedMemberHandling(JsonUnmappedMemberHandling.Disallow)]
 public sealed record AppointmentProcedureQuoteRequest(
     [param: Required, MaxLength(20)] IReadOnlyList<uint> ServiceIds,
     [param: Range(1, long.MaxValue)] ulong RowVersion,
-    [param: MaxLength(byte.MaxValue)][property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] IReadOnlyList<uint>? RemoveServiceIds = null);
+    [param: MaxLength(byte.MaxValue)][property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] IReadOnlyList<uint>? RemoveServiceIds = null,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] ProcedurePriceAdjustment? Discount = null,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] ProcedurePriceAdjustment? Surcharge = null);
 
 [JsonUnmappedMemberHandling(JsonUnmappedMemberHandling.Disallow)]
 public sealed record AppointmentProcedureAddRequest(
     [param: Required, MaxLength(20)] IReadOnlyList<uint> ServiceIds,
     [param: Range(1, long.MaxValue)] ulong RowVersion,
     [param: MaxLength(10)] IReadOnlyList<ManagerPaymentAllocationRequest>? Allocations = null,
-    [param: MaxLength(byte.MaxValue)][property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] IReadOnlyList<uint>? RemoveServiceIds = null);
+    [param: MaxLength(byte.MaxValue)][property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] IReadOnlyList<uint>? RemoveServiceIds = null,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] ProcedurePriceAdjustment? Discount = null,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] ProcedurePriceAdjustment? Surcharge = null);
 
 public sealed record AppointmentProcedureOption(uint Id, string Name, string CategoryCode, decimal Price,
     bool IsSelected = false, bool CanToggle = true);
-public sealed record AppointmentProcedureOptions(ulong RowVersion, IReadOnlyList<AppointmentProcedureOption> Items);
-public sealed record AppointmentProcedureQuote(decimal Total, decimal DueNow);
+public sealed record AppointmentProcedureOptions(ulong RowVersion, IReadOnlyList<AppointmentProcedureOption> Items,
+    bool CanCollectComplementaryPayment, bool DiscountAllowed, decimal DiscountMaxPercent, decimal SurchargeMaxPercent);
+public sealed record AppointmentProcedureQuote(decimal Total, decimal DueNow, decimal ComplementaryBaseAmount,
+    decimal DiscountAmount, decimal SurchargeAmount);
 public sealed record AppointmentProcedureResult(ulong RowVersion, decimal Total, ulong? PaymentId);
 
 public sealed class AppointmentProceduresService(ViverAppDbContext database, CashManagementService cash,
@@ -41,7 +52,7 @@ public sealed class AppointmentProceduresService(ViverAppDbContext database, Cas
 
     public async Task<AppointmentProcedureOptions> OptionsAsync(ulong actor, ulong id, CancellationToken ct)
     {
-        await RequireAccessAsync(actor, ct);
+        var role = await RequireAccessAsync(actor, ct);
         var appointment = await FindAsync(id, false, ct);
         RequireEligible(appointment);
         var chargeable = appointment.BillingFormCode == "private";
@@ -62,21 +73,24 @@ public sealed class AppointmentProceduresService(ViverAppDbContext database, Cas
                 chargeable && x.RequiresPayment ? x.PriceAmount : 0, false, true))
             .ToArrayAsync(ct);
         items.AddRange(available);
-        return new(appointment.RowVersion, items);
+        return new(appointment.RowVersion, items, primaryPayment == "paid" || IsStandalone(appointment, existing, primaryPayment),
+            await AllowsDiscountAsync(role, ct), await DiscountLimitAsync(ct),
+            await AppointmentAdjustments.SurchargeLimitAsync(database, ct));
     }
 
     public async Task<AppointmentProcedureQuote> QuoteAsync(ulong actor, ulong id, AppointmentProcedureQuoteRequest request, CancellationToken ct)
     {
-        await RequireAccessAsync(actor, ct);
+        var role = await RequireAccessAsync(actor, ct);
         var appointment = await FindAsync(id, false, ct);
-        var plan = await PrepareAsync(appointment, request.RowVersion, request.ServiceIds, request.RemoveServiceIds, ct);
-        return new(plan.Total, plan.DueNow);
+        var plan = await PrepareAsync(appointment, request.RowVersion, request.ServiceIds, request.RemoveServiceIds,
+            role, request.Discount, request.Surcharge, ct);
+        return new(plan.Total, plan.DueNow, plan.ComplementaryBase, plan.ComplementaryDiscount, plan.ComplementarySurcharge);
     }
 
     public async Task<AppointmentProcedureResult> AddAsync(ulong actor, ulong id, string key,
         AppointmentProcedureAddRequest request, CancellationToken ct)
     {
-        await RequireAccessAsync(actor, ct);
+        var role = await RequireAccessAsync(actor, ct);
         ManagerExperienceService.ValidateIdempotency(key);
         var scope = $"appointment.procedures:{actor}";
         var hash = SHA256.HashData(JsonSerializer.SerializeToUtf8Bytes(new { id, request }));
@@ -94,7 +108,8 @@ public sealed class AppointmentProceduresService(ViverAppDbContext database, Cas
             return replay;
         }
 
-        var plan = await PrepareAsync(appointment, request.RowVersion, request.ServiceIds, request.RemoveServiceIds, ct);
+        var plan = await PrepareAsync(appointment, request.RowVersion, request.ServiceIds, request.RemoveServiceIds,
+            role, request.Discount, request.Surcharge, ct);
         var portions = request.Allocations ?? [];
         if (plan.DueNow > 0)
         {
@@ -170,6 +185,13 @@ public sealed class AppointmentProceduresService(ViverAppDbContext database, Cas
                 IsSupplemental = true,
                 SupplementalServices = string.Join(" · ", plan.Services
                     .Where(x => !plan.Standalone || x.RequiresPayment).Select(x => x.Name)),
+                SupplementalBaseAmount = plan.ComplementaryBase,
+                SupplementalDiscountKindCode = request.Discount?.KindCode,
+                SupplementalDiscountValue = request.Discount?.Value ?? 0,
+                SupplementalDiscountAmount = plan.ComplementaryDiscount,
+                SupplementalSurchargeKindCode = request.Surcharge?.KindCode,
+                SupplementalSurchargeValue = request.Surcharge?.Value ?? 0,
+                SupplementalSurchargeAmount = plan.ComplementarySurcharge,
                 Amount = plan.DueNow,
                 CurrencyCode = "BRL",
                 IdempotencyKey = ManagerExperienceService.GuidFromKey($"{scope}:{key}"),
@@ -184,10 +206,9 @@ public sealed class AppointmentProceduresService(ViverAppDbContext database, Cas
             };
             database.Payments.Add(payment);
             await database.SaveChangesAsync(ct);
+            AllocateComplement(addedItems, payment.Id, plan);
             if (plan.Standalone)
             {
-                foreach (var item in addedItems.Where(x => x.RequiresPayment))
-                    item.SupplementalPaymentId = payment.Id;
                 await database.Appointments.Where(x => x.Id == id)
                     .ExecuteUpdateAsync(set => set.SetProperty(x => x.CurrentPaymentId, (ulong?)payment.Id), ct);
             }
@@ -225,21 +246,23 @@ public sealed class AppointmentProceduresService(ViverAppDbContext database, Cas
                 ["removedServiceIds"] = string.Join(",", request.RemoveServiceIds ?? []),
                 ["addedAmount"] = (plan.Total - appointment.PriceAmount).ToString(CultureInfo.InvariantCulture),
                 ["supplementalPaymentId"] = payment?.Id.ToString(CultureInfo.InvariantCulture) ?? "none",
+                ["supplementalDiscount"] = plan.ComplementaryDiscount.ToString(CultureInfo.InvariantCulture),
+                ["supplementalSurcharge"] = plan.ComplementarySurcharge.ToString(CultureInfo.InvariantCulture),
             }, ct);
         if (transaction is not null) await transaction.CommitAsync(ct);
         return response;
     }
 
-    private async Task RequireAccessAsync(ulong actor, CancellationToken ct)
+    private async Task<string> RequireAccessAsync(ulong actor, CancellationToken ct)
     {
         var role = await database.Accounts.AsNoTracking().Where(x => x.Id == actor && x.StatusCode == "active")
             .Select(x => x.RoleCode).SingleOrDefaultAsync(ct);
-        if (role == ViverAppRoles.Administrator) return;
+        if (role == ViverAppRoles.Administrator) return role;
         if (role == ViverAppRoles.Manager)
         {
             var setting = await database.ApplicationSettings.AsNoTracking()
                 .Where(x => x.SettingKey == ManagerSettingKey && !x.IsSecret).Select(x => x.ValueJson).SingleOrDefaultAsync(ct);
-            if (setting is null || ManagerFeatureGateFilter.TryReadBoolean(setting, out var enabled) && enabled) return;
+            if (setting is null || ManagerFeatureGateFilter.TryReadBoolean(setting, out var enabled) && enabled) return role;
         }
         throw ManagerExperienceService.Forbidden("Sua conta não tem permissão para editar procedimentos.");
     }
@@ -267,7 +290,8 @@ public sealed class AppointmentProceduresService(ViverAppDbContext database, Cas
             && !x.AppointmentServiceItems.Any(y => y.AppointmentId == appointment.Id));
 
     private async Task<ProcedurePlan> PrepareAsync(Appointment appointment, ulong version, IReadOnlyList<uint> ids,
-        IReadOnlyList<uint>? removeIds, CancellationToken ct)
+        IReadOnlyList<uint>? removeIds, string role, ProcedurePriceAdjustment? discountRequest,
+        ProcedurePriceAdjustment? surchargeRequest, CancellationToken ct)
     {
         RequireEligible(appointment);
         if (appointment.RowVersion != version)
@@ -315,36 +339,78 @@ public sealed class AppointmentProceduresService(ViverAppDbContext database, Cas
                 .Select(x => (decimal?)x.PremiumPlan.AppointmentDiscountPercent).MaxAsync(ct) ?? 0;
         }
 
-        var premiumPrice = PatientExperience.PatientExperienceService.DiscountedPrice(newBase, premiumPercent);
-        var discount = !requiresPayment ? 0 : newBase == oldBase ? appointment.PointDiscountAmount
-            : appointment.PointDiscountKindCode == "percent" ? Round(premiumPrice * appointment.PointDiscountValue / 100m)
-            : Math.Min(appointment.PointDiscountAmount, premiumPrice);
-        var surcharge = !requiresPayment ? 0 : newBase != oldBase && appointment.SurchargeKindCode == "percent"
-            ? Round(premiumPrice * appointment.SurchargeValue / 100m) : appointment.SurchargeAmount;
-        var total = !requiresPayment ? 0 : newBase == oldBase ? appointment.PriceAmount : Math.Max(0, premiumPrice - discount + surcharge);
-        if (newBase is < 0 or > 99999999999.99m || total > 99999999999.99m)
-            throw ManagerExperienceService.Invalid("O valor final ultrapassa o máximo permitido para o atendimento.");
-
-        var standalone = activePayment is null && appointment.BillingFormCode == "private"
-            && appointment.StatusCode is "confirmed" or "arrived" && BaseIsFree(appointment, existing);
+        var standalone = IsStandalone(appointment, existing, activePayment);
         var addsCharge = services.Any(x => x.RequiresPayment && x.PriceAmount > 0);
         if (addsCharge && !standalone && !appointment.RequiresPayment && appointment.BillingFormCode == "private"
             && appointment.StatusCode != "pending")
             throw ManagerExperienceService.Conflict("Este estado do atendimento não permite iniciar a cobrança de procedimentos.");
-        var due = activePayment == "paid" ? total - appointment.PriceAmount : 0;
+        var complementary = requiresPayment && (activePayment == "paid" || standalone && addsCharge);
+        var complementaryBase = 0m;
+        var complementaryDiscount = 0m;
+        var complementarySurcharge = 0m;
+        var due = 0m;
+        decimal discount, surcharge, total;
+        if (complementary)
+        {
+            // Os valores já liquidados, inclusive os ajustes originais, permanecem congelados.
+            complementaryBase = PatientExperience.PatientExperienceService.DiscountedPrice(
+                services.Where(x => x.RequiresPayment).Sum(x => x.PriceAmount), premiumPercent);
+            if (discountRequest is not null && !await AllowsDiscountAsync(role, ct))
+                throw ManagerExperienceService.Forbidden("Descontos pelo gestor estão desabilitados.");
+            complementaryDiscount = CalculateAdjustment(discountRequest, complementaryBase,
+                discountRequest is null ? 0 : await DiscountLimitAsync(ct), isDiscount: true);
+            complementarySurcharge = CalculateAdjustment(surchargeRequest, complementaryBase,
+                surchargeRequest is null ? 0 : await AppointmentAdjustments.SurchargeLimitAsync(database, ct), isDiscount: false);
+            due = complementaryBase - complementaryDiscount + complementarySurcharge;
+            discount = appointment.PointDiscountAmount;
+            surcharge = appointment.SurchargeAmount;
+            total = appointment.PriceAmount + due;
+        }
+        else
+        {
+            if (discountRequest is not null || surchargeRequest is not null)
+                throw ManagerExperienceService.Invalid("Desconto ou acréscimo complementar exige novos serviços com pagamento imediato.");
+
+            // Após estorno do pagamento principal, os serviços previamente agrupados mantêm
+            // os seus ajustes. Somente a parte original pode ser recalculada ou alterada.
+            var groups = existing.Where(x => x.SupplementalNetBaseAmount.HasValue).ToArray();
+            var retained = groups.Where(x => !removals.Contains(x.AppointmentTypeId)).ToArray();
+            var oldOriginalBase = oldBase - groups.Sum(x => x.BasePriceAmount);
+            var originalBase = newBase - retained.Sum(x => x.BasePriceAmount);
+            var originalChanged = oldOriginalBase != originalBase;
+            var premiumPrice = PatientExperience.PatientExperienceService.DiscountedPrice(originalBase, premiumPercent);
+            discount = !requiresPayment ? 0 : !originalChanged ? appointment.PointDiscountAmount
+                : appointment.PointDiscountKindCode == "percent" ? Round(premiumPrice * appointment.PointDiscountValue / 100m)
+                : Math.Min(appointment.PointDiscountAmount, premiumPrice);
+            surcharge = !requiresPayment ? 0 : originalChanged && appointment.SurchargeKindCode == "percent"
+                ? Round(premiumPrice * appointment.SurchargeValue / 100m) : appointment.SurchargeAmount;
+            total = !requiresPayment ? 0 : !originalChanged && groups.Length == retained.Length ? appointment.PriceAmount
+                : Math.Max(0, premiumPrice - discount + surcharge) + retained.Sum(ComplementaryItemTotal);
+        }
         if (standalone && addsCharge)
         {
             if (existing.Any(x => x.RequiresPayment && x.SupplementalPaymentId is null && !removals.Contains(x.AppointmentTypeId)))
                 throw ManagerExperienceService.Conflict("Retire os procedimentos com cobrança pendente antes de registrar um novo pagamento.");
             var settled = await database.Payments.Where(x => x.AppointmentId == appointment.Id && x.IsSupplemental
                 && x.AppointmentRequiresPayment == null && x.StatusCode == "paid").SumAsync(x => x.Amount, ct);
-            due = total - settled;
+            if (legacyDeferred && settled == 0)
+            {
+                // Os serviços anteriormente pendentes foram removidos: o complemento substitui
+                // essa cobrança legada e não herda os ajustes de uma cobrança que não ocorreu.
+                discount = surcharge = 0;
+                total = due;
+            }
+            else if (settled != appointment.PriceAmount)
+                throw ManagerExperienceService.Conflict("Os pagamentos complementares anteriores não correspondem ao valor registrado.");
             if (due <= 0)
                 throw ManagerExperienceService.Conflict("O novo procedimento não gerou um valor que possa ser cobrado.");
         }
+        if (newBase is < 0 or > 99999999999.99m || total > 99999999999.99m)
+            throw ManagerExperienceService.Invalid("O valor final ultrapassa o máximo permitido para o atendimento.");
         if (due < 0)
             throw ManagerExperienceService.Conflict("O preço já registrado não permite calcular o complemento. Revise a cobrança atual.");
-        return new(services, removed.Select(x => x.Id).ToArray(), newBase, total, due, requiresPayment, premiumPercent, discount, surcharge, standalone);
+        return new(services, removed.Select(x => x.Id).ToArray(), newBase, total, due, requiresPayment,
+            premiumPercent, discount, surcharge, standalone, complementaryBase, complementaryDiscount, complementarySurcharge);
     }
 
     private Task<AppointmentServiceItem[]> ItemsAsync(ulong id, CancellationToken ct) =>
@@ -357,13 +423,72 @@ public sealed class AppointmentProceduresService(ViverAppDbContext database, Cas
     private static bool BaseIsFree(Appointment appointment, AppointmentServiceItem[] items) =>
         items.Length == 0 ? !appointment.RequiresPayment : items.All(x => x.IsAddedAfterBooking || !x.RequiresPayment);
 
+    private static bool IsStandalone(Appointment appointment, AppointmentServiceItem[] items, string? primaryPayment) =>
+        primaryPayment is null && appointment.BillingFormCode == "private"
+        && (appointment.StatusCode is "confirmed" or "arrived"
+            || appointment.CurrentPaymentId.HasValue && appointment.StatusCode is "in_progress" or "no_show")
+        && BaseIsFree(appointment, items);
+
     private static bool IsLegacyDeferred(Appointment appointment, AppointmentServiceItem[] items, string? primaryPayment) =>
         appointment.PaymentDeferred && appointment.CurrentPaymentId is null && primaryPayment is null && BaseIsFree(appointment, items);
 
     private static bool CanRemoveProcedure(Appointment appointment, AppointmentServiceItem item, string? primaryPayment, bool legacyDeferred) =>
         item.AppointmentTypeId != appointment.AppointmentTypeId
         && (!item.RequiresPayment || item.IsAddedAfterBooking && (appointment.BillingFormCode == "insurance"
-            || item.SupplementalPaymentId is null && primaryPayment != "paid" && (appointment.StatusCode == "pending" || legacyDeferred)));
+            || primaryPayment != "paid" && (appointment.StatusCode == "pending" || item.SupplementalPaymentId is null && legacyDeferred)));
+
+    private async Task<bool> AllowsDiscountAsync(string role, CancellationToken ct)
+    {
+        if (role == ViverAppRoles.Administrator) return true;
+        var value = await database.ApplicationSettings.AsNoTracking().Where(x => x.SettingKey == "manager.point_discounts_enabled" && !x.IsSecret)
+            .Select(x => x.ValueJson).SingleOrDefaultAsync(ct);
+        return value is null || ManagerFeatureGateFilter.TryReadBoolean(value, out var enabled) && enabled;
+    }
+
+    private async Task<decimal> DiscountLimitAsync(CancellationToken ct)
+    {
+        var value = await database.ApplicationSettings.AsNoTracking().Where(x => x.SettingKey == "appointments.point_discount_max_percent" && !x.IsSecret)
+            .Select(x => x.ValueJson).SingleOrDefaultAsync(ct);
+        return decimal.TryParse(value, NumberStyles.Number, CultureInfo.InvariantCulture, out var limit) && limit is >= 0 and <= 100 ? limit : 30m;
+    }
+
+    private static decimal CalculateAdjustment(ProcedurePriceAdjustment? request, decimal basis, decimal limit, bool isDiscount)
+    {
+        if (request is null) return 0;
+        var label = isDiscount ? "desconto" : "acréscimo";
+        if (basis <= 0 || request.KindCode is not ("percent" or "amount") || request.Value is <= 0 or > 99999999
+            || Round(request.Value) != request.Value)
+            throw ManagerExperienceService.Invalid($"Informe um {label} complementar válido em reais ou porcentagem.");
+        var amount = request.KindCode == "percent" ? Round(basis * request.Value / 100m) : request.Value;
+        if (amount <= 0 || request.KindCode == "percent" && request.Value > limit
+            || amount > Round(basis * limit / 100m) || isDiscount && amount >= basis)
+            throw ManagerExperienceService.Invalid($"O {label} complementar deve respeitar o limite de {limit:0.##}% do valor dos novos serviços após o Premium.");
+        return amount;
+    }
+
+    private static decimal ComplementaryItemTotal(AppointmentServiceItem item) =>
+        item.SupplementalNetBaseAmount!.Value - item.SupplementalDiscountAmount + item.SupplementalSurchargeAmount;
+
+    private static void AllocateComplement(List<AppointmentServiceItem> addedItems, ulong paymentId, ProcedurePlan plan)
+    {
+        var charged = addedItems.Where(x => x.RequiresPayment).ToArray();
+        var rawTotal = charged.Sum(x => x.BasePriceAmount);
+        decimal raw = 0, priorBase = 0, priorDiscount = 0, priorSurcharge = 0;
+        foreach (var item in charged)
+        {
+            raw += item.BasePriceAmount;
+            var cumulativeBase = Round(plan.ComplementaryBase * raw / rawTotal);
+            var cumulativeDiscount = Round(plan.ComplementaryDiscount * cumulativeBase / plan.ComplementaryBase);
+            var cumulativeSurcharge = Round(plan.ComplementarySurcharge * cumulativeBase / plan.ComplementaryBase);
+            item.SupplementalPaymentId = paymentId;
+            item.SupplementalNetBaseAmount = cumulativeBase - priorBase;
+            item.SupplementalDiscountAmount = cumulativeDiscount - priorDiscount;
+            item.SupplementalSurchargeAmount = cumulativeSurcharge - priorSurcharge;
+            priorBase = cumulativeBase;
+            priorDiscount = cumulativeDiscount;
+            priorSurcharge = cumulativeSurcharge;
+        }
+    }
 
     private async Task<byte> NextOrdinalAsync(ulong id, int newCount, CancellationToken ct)
     {
@@ -400,5 +525,6 @@ public sealed class AppointmentProceduresService(ViverAppDbContext database, Cas
     private static decimal Round(decimal amount) => decimal.Round(amount, 2, MidpointRounding.AwayFromZero);
 
     private sealed record ProcedurePlan(AppointmentType[] Services, ulong[] RemovedItemIds, decimal BasePrice, decimal Total, decimal DueNow,
-        bool RequiresPayment, decimal PremiumPercent, decimal PointDiscount, decimal Surcharge, bool Standalone);
+        bool RequiresPayment, decimal PremiumPercent, decimal PointDiscount, decimal Surcharge, bool Standalone,
+        decimal ComplementaryBase, decimal ComplementaryDiscount, decimal ComplementarySurcharge);
 }

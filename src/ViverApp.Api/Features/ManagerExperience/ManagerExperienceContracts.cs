@@ -22,6 +22,8 @@ public sealed record ManagerReportMetadata(bool Exists, string? StatusCode, uint
 public sealed record ManagerPaymentMetadata(ulong? Id, string StatusCode, string? MethodCode, DateTime? PaidAtUtc,
     string? CardLastFour, string? AuthorizationReference, ulong RowVersion);
 public sealed record ManagerProcedurePayment(ulong Id, ulong RowVersion, string? Services, decimal Amount);
+public sealed record ManagerProcedureFinancialGroup(ulong PaymentId, IReadOnlyList<string> Services, decimal BaseAmount,
+    decimal NetBaseAmount, decimal DiscountAmount, decimal SurchargeAmount, decimal Total);
 public sealed record ManagerAppointmentResponse(ulong Id, ulong AppointmentNumber, ulong PatientAccountId, string PatientName, string? PatientPhone,
     ulong ProfessionalAccountId, string DoctorName, uint AppointmentTypeId, string Service, string CategoryCode, string StatusCode,
     string ModalityCode, DateTime StartsAtUtc, DateTime EndsAtUtc, decimal PriceAmount, decimal BasePriceAmount, decimal DiscountPercent, bool RequiresPayment,
@@ -34,6 +36,7 @@ public sealed record ManagerAppointmentResponse(ulong Id, ulong AppointmentNumbe
 {
     public IReadOnlyList<AppointmentServiceResponse> Services { get; init; } = [];
     public IReadOnlyList<ManagerProcedurePayment> ProcedurePayments { get; init; } = [];
+    public IReadOnlyList<ManagerProcedureFinancialGroup> ProcedureFinancialGroups { get; init; } = [];
     public string? PointDiscountKindCode { get; init; }
     public decimal? PointDiscountValue { get; init; }
     public decimal PointDiscountAmount { get; init; }

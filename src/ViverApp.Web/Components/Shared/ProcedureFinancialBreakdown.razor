@@ -1,0 +1,34 @@
+@using static ViverApp.Web.ManagerLabels
+
+@if (Appointment.ProcedureFinancialGroups.Count > 0)
+{
+    <section class="procedure-financial-breakdown" aria-label="Detalhamento dos procedimentos complementares">
+        <h3>Procedimentos complementares</h3>
+        @foreach (var group in Appointment.ProcedureFinancialGroups)
+        {
+            <article class="surface patient-panel patient-section" @key="group.PaymentId">
+                <h4>@string.Join(" · ", group.Services)</h4>
+                <dl class="patient-facts">
+                    <div><dt>Valor base dos serviços</dt><dd>@Money(group.BaseAmount)</dd></div>
+                    @if (group.NetBaseAmount != group.BaseAmount)
+                    {
+                        <div><dt>Subtotal após Premium</dt><dd>@Money(group.NetBaseAmount)</dd></div>
+                    }
+                    @if (group.DiscountAmount > 0)
+                    {
+                        <div><dt>Desconto complementar</dt><dd>-@Money(group.DiscountAmount)</dd></div>
+                    }
+                    @if (group.SurchargeAmount > 0)
+                    {
+                        <div><dt>Acréscimo complementar</dt><dd>+@Money(group.SurchargeAmount)</dd></div>
+                    }
+                    <div><dt>Total do complemento</dt><dd><strong>@Money(group.Total)</strong></dd></div>
+                </dl>
+            </article>
+        }
+    </section>
+}
+
+@code {
+    [Parameter, EditorRequired] public ManagerAppointment Appointment { get; set; } = null!;
+}

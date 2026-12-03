@@ -510,6 +510,12 @@ public sealed class PatientSchedulingService(
                 && (payment.StatusCode == "pending" || payment.StatusCode == "authorized"
                     || payment.StatusCode == "paid"), cancellationToken))
             throw Conflict("Este atendimento já possui uma cobrança. Cancele-a antes de alterar o preço.");
+        // Os complementos registrados antes de um estorno integral mantêm seus preços próprios.
+        var complementaryTotal = await database.AppointmentServiceItems.AsNoTracking()
+            .Where(x => x.AppointmentId == appointmentId && x.SupplementalNetBaseAmount.HasValue)
+            .SumAsync(x => x.SupplementalNetBaseAmount!.Value - x.SupplementalDiscountAmount + x.SupplementalSurchargeAmount,
+                cancellationToken);
+        appointment.PriceAmount -= complementaryTotal;
         if (surcharge)
         {
             await RequirePricingActorAsync(actorId, cancellationToken);
@@ -522,6 +528,9 @@ public sealed class PatientSchedulingService(
             await ApplyPointDiscountAsync(appointment, actorId, kind, value, cancellationToken);
             appointment.PriceAmount += appointment.SurchargeAmount;
         }
+        appointment.PriceAmount += complementaryTotal;
+        if (appointment.PriceAmount > 99999999999.99m)
+            throw BadRequest("O valor final ultrapassa o máximo permitido para o atendimento.");
         appointment.UpdatedAtUtc = timeProvider.GetUtcNow().UtcDateTime;
         appointment.RowVersion++;
         await database.SaveChangesAsync(cancellationToken);

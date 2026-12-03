@@ -1060,7 +1060,16 @@ public partial class ViverAppDbContext : DbContext
                 .HasColumnName("name_snapshot");
             entity.Property(e => e.Ordinal).HasColumnName("ordinal");
             entity.Property(e => e.RequiresPayment).HasColumnName("requires_payment");
+            entity.Property(e => e.SupplementalDiscountAmount)
+                .HasPrecision(13)
+                .HasColumnName("supplemental_discount_amount");
+            entity.Property(e => e.SupplementalNetBaseAmount)
+                .HasPrecision(13)
+                .HasColumnName("supplemental_net_base_amount");
             entity.Property(e => e.SupplementalPaymentId).HasColumnName("supplemental_payment_id");
+            entity.Property(e => e.SupplementalSurchargeAmount)
+                .HasPrecision(13)
+                .HasColumnName("supplemental_surcharge_amount");
 
             entity.HasOne(d => d.Appointment).WithMany(p => p.AppointmentServiceItems)
                 .HasForeignKey(d => d.AppointmentId)
@@ -2552,9 +2561,30 @@ public partial class ViverAppDbContext : DbContext
                 .HasDefaultValueSql("'pending'")
                 .HasColumnName("status_code");
             entity.Property(e => e.SupersedesPaymentId).HasColumnName("supersedes_payment_id");
+            entity.Property(e => e.SupplementalBaseAmount)
+                .HasPrecision(13)
+                .HasColumnName("supplemental_base_amount");
+            entity.Property(e => e.SupplementalDiscountAmount)
+                .HasPrecision(13)
+                .HasColumnName("supplemental_discount_amount");
+            entity.Property(e => e.SupplementalDiscountKindCode)
+                .HasMaxLength(10)
+                .HasColumnName("supplemental_discount_kind_code");
+            entity.Property(e => e.SupplementalDiscountValue)
+                .HasPrecision(13)
+                .HasColumnName("supplemental_discount_value");
             entity.Property(e => e.SupplementalServices)
                 .HasMaxLength(2500)
                 .HasColumnName("supplemental_services");
+            entity.Property(e => e.SupplementalSurchargeAmount)
+                .HasPrecision(13)
+                .HasColumnName("supplemental_surcharge_amount");
+            entity.Property(e => e.SupplementalSurchargeKindCode)
+                .HasMaxLength(10)
+                .HasColumnName("supplemental_surcharge_kind_code");
+            entity.Property(e => e.SupplementalSurchargeValue)
+                .HasPrecision(13)
+                .HasColumnName("supplemental_surcharge_value");
             entity.Property(e => e.UpdatedAtUtc)
                 .HasMaxLength(6)
                 .HasColumnName("updated_at_utc");
