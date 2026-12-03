@@ -170,6 +170,15 @@ public sealed class ManagerExperienceService(ViverAppDbContext database, UserMan
         var item = await AppointmentQuery().SingleOrDefaultAsync(x => x.Id == id, ct) ?? throw Missing();
         return MapAppointment(item) with
         {
+            ProcedureFinancialGroups = item.AppointmentServiceItems
+                .Where(x => x.SupplementalPaymentId.HasValue && x.SupplementalNetBaseAmount.HasValue)
+                .GroupBy(x => x.SupplementalPaymentId!.Value).OrderBy(x => x.Key)
+                .Select(group => new ManagerProcedureFinancialGroup(group.Key,
+                    group.OrderBy(x => x.Ordinal).Select(x => x.NameSnapshot).ToArray(), group.Sum(x => x.BasePriceAmount),
+                    group.Sum(x => x.SupplementalNetBaseAmount!.Value), group.Sum(x => x.SupplementalDiscountAmount),
+                    group.Sum(x => x.SupplementalSurchargeAmount),
+                    group.Sum(x => x.SupplementalNetBaseAmount!.Value - x.SupplementalDiscountAmount + x.SupplementalSurchargeAmount)))
+                .ToArray(),
             ProcedurePayments = item.CurrentPayment is { IsSupplemental: true, AppointmentRequiresPayment: null }
                 ? await database.Payments.AsNoTracking().Where(x => x.AppointmentId == id && x.IsSupplemental
                     && x.AppointmentRequiresPayment == null && x.StatusCode == "paid")

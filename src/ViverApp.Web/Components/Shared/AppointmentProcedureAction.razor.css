@@ -39,9 +39,72 @@
     display: none;
 }
 
+.procedure-adjustments {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(8.5rem, 1fr));
+    gap: .65rem;
+    margin-block: .65rem;
+}
+
+.procedure-adjustment label {
+    display: block;
+    font-size: .85rem;
+    font-weight: 600;
+    margin-block-end: .25rem;
+}
+
+.procedure-adjustment-fields {
+    display: grid;
+    grid-template-columns: 3.5rem minmax(0, 1fr);
+    gap: .35rem;
+}
+
+.procedure-adjustment-fields select,
+.procedure-adjustment-fields input {
+    width: 100%;
+    min-width: 0;
+    padding-inline: .5rem;
+}
+
+.procedure-adjustment-summary {
+    display: grid;
+    gap: .25rem;
+    margin-block: .75rem;
+}
+
+.procedure-adjustment-summary div {
+    display: flex;
+    justify-content: space-between;
+    gap: .5rem;
+}
+
+.procedure-adjustment-summary dd {
+    margin: 0;
+    font-weight: 600;
+    white-space: nowrap;
+}
+
 @media (min-width: 1024px) {
     .procedure-dialog--payment {
         width: min(68rem, calc(100vw - 2rem));
+        padding-block: 1.15rem;
+    }
+
+    .procedure-dialog--payment > h2 {
+        margin-block: 0 .75rem;
+    }
+
+    .procedure-dialog--payment > .patient-actions {
+        display: flex;
+        flex-wrap: wrap;
+        justify-content: flex-end;
+        gap: .6rem;
+        margin-block-start: .75rem;
+    }
+
+    .procedure-dialog--payment > .patient-actions > .button {
+        flex: 0 1 auto;
+        width: auto;
     }
 
     .procedure-dialog--payment .procedure-layout {
@@ -52,7 +115,7 @@
     }
 
     .procedure-payment {
-        block-size: min(28rem, 56dvh);
+        block-size: min(37rem, calc(100dvh - var(--procedure-dialog-top) - 8.5rem));
         overflow-y: auto;
         border-inline-start: 1px solid var(--color-border);
         padding-inline: 1rem .25rem;
@@ -64,5 +127,30 @@
 
     .procedure-payment h3 {
         margin-block: 0 .5rem;
+    }
+
+    .procedure-adjustments {
+        margin-block: .45rem;
+    }
+
+    .procedure-adjustment-summary {
+        margin-block: .4rem;
+        gap: .1rem;
+    }
+
+    .procedure-payment ::deep .payment-split-editor > p {
+        margin-block: .45rem;
+        font-size: .9rem;
+        line-height: 1.4;
+    }
+
+    .procedure-payment ::deep .payment-split-editor fieldset {
+        padding: .65rem;
+        margin-block: .35rem;
+    }
+
+    .procedure-payment ::deep .payment-split-editor .field {
+        margin-block: .3rem;
+        gap: .25rem;
     }
 }

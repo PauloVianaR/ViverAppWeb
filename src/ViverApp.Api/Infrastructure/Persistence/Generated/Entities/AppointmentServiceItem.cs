@@ -27,6 +27,12 @@ public partial class AppointmentServiceItem
 
     public ulong? SupplementalPaymentId { get; set; }
 
+    public decimal? SupplementalNetBaseAmount { get; set; }
+
+    public decimal SupplementalDiscountAmount { get; set; }
+
+    public decimal SupplementalSurchargeAmount { get; set; }
+
     public virtual Appointment Appointment { get; set; } = null!;
 
     public virtual AppointmentType AppointmentType { get; set; } = null!;

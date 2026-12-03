@@ -509,6 +509,16 @@ Cada fase deve:
 
 **Validação:** a inclusão antes e depois do pagamento, o caixa filtrado pelo atendimento e o estorno dos recebimentos complementares foram testados no MySQL local. No navegador integrado foram conferidos o modal de Gestor e Admin, a inclusão de serviço pendente, a lista de especialidades, a troca da especialidade principal, a paginação e as configurações em desktop, tablet e celular. A validação do gatilho do prontuário preserva a pendência local do DEFINER.
 
+## Fase 38 — Desconto e acréscimo de procedimentos complementares
+
+**Branch** · `codex/fase-38-ajustes-pagamento-complementar`
+
+- No Gestor e Administrador, o modal de edição de procedimentos calcula desconto em reais ou porcentagem e acréscimo sobre o subtotal dos novos serviços cobrados, após o Premium. Permanecem válidos os limites administrativos e a permissão de desconto do Gestor.
+- O preço e os ajustes dos serviços já registrados são preservados. Cada complemento possui valores próprios e pode ser pago com múltiplas formas de pagamento; o caixa recebe os valores efetivamente cobrados.
+- Serviços e financeiro detalha os complementos por recebimento, com subtotal, desconto, acréscimo e total. A migration 0071 guarda um registro financeiro por cobrança e distribui os ajustes pelos itens em centavos, permitindo conservar os valores após estorno e edição.
+
+**Validação:** migration 0071 aplicada no MySQL 8.0.41 local, EF regenerado por DB-First, compilação sem avisos ou erros, 18 testes de caixa e 115 de Web aprovados. O navegador integrado confirmou o detalhamento financeiro e o recálculo em percentual e em reais no Gestor, com conferência desktop, tablet e celular. Os dados sintéticos foram removidos. O modal é compartilhado com o Admin; a inspeção autenticada desse perfil ainda depende do novo vínculo MFA local.
+
 ## Marcos sugeridos
 
 - **Marco A — Base confiável:** Fases 0 a 4.

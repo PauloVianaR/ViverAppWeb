@@ -77,6 +77,20 @@ public partial class Payment
 
     public string? SupplementalServices { get; set; }
 
+    public decimal? SupplementalBaseAmount { get; set; }
+
+    public string? SupplementalDiscountKindCode { get; set; }
+
+    public decimal SupplementalDiscountValue { get; set; }
+
+    public decimal SupplementalDiscountAmount { get; set; }
+
+    public string? SupplementalSurchargeKindCode { get; set; }
+
+    public decimal SupplementalSurchargeValue { get; set; }
+
+    public decimal SupplementalSurchargeAmount { get; set; }
+
     public virtual Appointment? Appointment { get; set; }
 
     public virtual Appointment? Appointment1 { get; set; }

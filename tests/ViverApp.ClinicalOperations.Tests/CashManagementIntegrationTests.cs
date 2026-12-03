@@ -451,6 +451,9 @@ public sealed class CashManagementIntegrationTests
                 typeof(ManagerPaymentAllocationRequest).GetConstructors().Single().GetParameters()
                     .Single(x => x.Name == nameof(ManagerPaymentAllocationRequest.Amount))
                     .GetCustomAttribute<RangeAttribute>()!,
+                typeof(ProcedurePriceAdjustment).GetConstructors().Single().GetParameters()
+                    .Single(x => x.Name == nameof(ProcedurePriceAdjustment.Value))
+                    .GetCustomAttribute<RangeAttribute>()!,
             };
             foreach (var range in ranges)
             {
@@ -460,6 +463,7 @@ public sealed class CashManagementIntegrationTests
             }
             Assert.True(ranges[0].IsValid(0m)); // Removing a point discount is an explicit supported operation.
             Assert.False(ranges[1].IsValid(0m)); // A payment allocation must remain strictly positive.
+            Assert.False(ranges[2].IsValid(0m)); // Zero removes the optional adjustment from the request.
         }
         finally { CultureInfo.CurrentCulture = previous; }
     }
@@ -908,6 +912,12 @@ public sealed class CashManagementIntegrationTests
         var noAudit = new NullFinancialAudit();
         var settings = await database.ApplicationSettings.SingleAsync(x => x.SettingKey == AppointmentProceduresService.ManagerSettingKey);
         settings.ValueJson = "true";
+        var discountEnabled = await database.ApplicationSettings.SingleAsync(x => x.SettingKey == "manager.point_discounts_enabled");
+        discountEnabled.ValueJson = "true";
+        var discountLimit = await database.ApplicationSettings.SingleAsync(x => x.SettingKey == "appointments.point_discount_max_percent");
+        discountLimit.ValueJson = "30";
+        var surchargeLimit = await database.ApplicationSettings.SingleAsync(x => x.SettingKey == "appointments.surcharge_max_percent");
+        surchargeLimit.ValueJson = "30";
         await database.SaveChangesAsync();
         var cash = new CashManagementService(database, new NoOpPagBank(), new PagBankOptions
         {
@@ -951,19 +961,41 @@ public sealed class CashManagementIntegrationTests
         var quote = await procedures.QuoteAsync(actorId, id, new([paidExtraA.Id, paidExtraB.Id], version), default);
         Assert.Equal(144, quote.Total);
         Assert.Equal(24, quote.DueNow);
+        var discount = new ProcedurePriceAdjustment("percent", 10);
+        var surcharge = new ProcedurePriceAdjustment("amount", 3.4m);
+        var adjustedQuote = await procedures.QuoteAsync(actorId, id,
+            new([paidExtraA.Id, paidExtraB.Id], version, Discount: discount, Surcharge: surcharge), default);
+        Assert.Equal(24, adjustedQuote.ComplementaryBaseAmount);
+        Assert.Equal(2.4m, adjustedQuote.DiscountAmount);
+        Assert.Equal(3.4m, adjustedQuote.SurchargeAmount);
+        Assert.Equal(25, adjustedQuote.DueNow);
+        Assert.Equal(145, adjustedQuote.Total);
+        Assert.Equal(400, (await Assert.ThrowsAsync<ManagerRuleException>(() => procedures.QuoteAsync(actorId, id,
+            new([paidExtraA.Id, paidExtraB.Id], version, Discount: new("percent", 31)), default))).StatusCode);
+        Assert.Equal(400, (await Assert.ThrowsAsync<ManagerRuleException>(() => procedures.QuoteAsync(actorId, id,
+            new([paidExtraA.Id, paidExtraB.Id], version, Surcharge: new("amount", 8)), default))).StatusCode);
+        await database.ApplicationSettings.Where(x => x.SettingKey == "manager.point_discounts_enabled")
+            .ExecuteUpdateAsync(set => set.SetProperty(x => x.ValueJson, "false"));
+        Assert.False((await procedures.OptionsAsync(actorId, id, default)).DiscountAllowed);
+        Assert.Equal(403, (await Assert.ThrowsAsync<ManagerRuleException>(() => procedures.QuoteAsync(actorId, id,
+            new([paidExtraA.Id, paidExtraB.Id], version, Discount: discount), default))).StatusCode);
+        await database.ApplicationSettings.Where(x => x.SettingKey == "manager.point_discounts_enabled")
+            .ExecuteUpdateAsync(set => set.SetProperty(x => x.ValueJson, "true"));
         var request = new AppointmentProcedureAddRequest([paidExtraA.Id, paidExtraB.Id], version,
-            [new("cash", 10, null, null), new("credit_card", 14, "1234", "QA37")]);
+            [new("cash", 10, null, null), new("credit_card", 15, "1234", "QA37")],
+            Discount: discount, Surcharge: surcharge);
         var key = Key();
         var insufficient = await Assert.ThrowsAsync<ManagerRuleException>(() => procedures.AddAsync(actorId, id, key,
-            request with { Allocations = [new("cash", 23, null, null)] }, default));
+            request with { Allocations = [new("cash", 24, null, null)] }, default));
         Assert.Equal(400, insufficient.StatusCode);
         Assert.Equal(version, (await procedures.OptionsAsync(actorId, id, default)).RowVersion);
         var additional = await procedures.AddAsync(actorId, id, key, request, default);
         Assert.NotNull(additional.PaymentId);
         Assert.Equal(additional, await procedures.AddAsync(actorId, id, key, request, default));
         var again = await procedures.AddAsync(actorId, id, Key(),
-            new([repeated.Id], additional.RowVersion, [new("pix", 4, null, null)]), default);
-        Assert.Equal(148, again.Total);
+            new([repeated.Id], additional.RowVersion, [new("pix", 4.5m, null, null)],
+                Discount: new("amount", .5m), Surcharge: new("percent", 25)), default);
+        Assert.Equal(149.5m, again.Total);
         var locked = await procedures.OptionsAsync(actorId, id, default);
         Assert.Contains(locked.Items, x => x.Id == pendingExtra.Id && x.IsSelected && !x.CanToggle);
         Assert.Equal(409, (await Assert.ThrowsAsync<ManagerRuleException>(() => procedures.AddAsync(actorId, id, Key(),
@@ -973,13 +1005,27 @@ public sealed class CashManagementIntegrationTests
         Assert.Equal("confirmed", updated.StatusCode);
         Assert.Equal(paid.Id, updated.CurrentPaymentId);
         Assert.Equal(5, updated.AppointmentServiceItems.Count);
+        Assert.Equal(12, updated.PointDiscountAmount);
+        Assert.Equal(12, updated.SurchargeAmount);
+        var groups = (await manager.AppointmentAsync(id, default)).ProcedureFinancialGroups;
+        Assert.Equal(2, groups.Count);
+        Assert.Equal(25, groups[0].Total);
+        Assert.Equal(2.4m, groups[0].DiscountAmount);
+        Assert.Equal(3.4m, groups[0].SurchargeAmount);
+        Assert.Equal(4.5m, groups[1].Total);
+        var receiptSnapshot = await database.Payments.AsNoTracking().SingleAsync(x => x.Id == additional.PaymentId);
+        Assert.Equal(24, receiptSnapshot.SupplementalBaseAmount);
+        Assert.Equal("percent", receiptSnapshot.SupplementalDiscountKindCode);
+        Assert.Equal("amount", receiptSnapshot.SupplementalSurchargeKindCode);
+        Assert.Equal(2.4m, receiptSnapshot.SupplementalDiscountAmount);
+        Assert.Equal(3.4m, receiptSnapshot.SupplementalSurchargeAmount);
         Assert.Equal(appointment.StartsAtUtc, updated.StartsAtUtc);
         Assert.Equal(appointment.EndsAtUtc, updated.EndsAtUtc);
         Task<CashDayResponse> Day() => cash.DayAsync(DateOnly.FromDateTime(now), "manager", null, null,
             appointment.AppointmentNumber, null, null, null, null, 1, 25, default);
         var entries = await Day();
         Assert.Equal(4, entries.Page.Items.Count);
-        Assert.Equal(148, entries.Summary.NetTotal);
+        Assert.Equal(149.5m, entries.Summary.NetTotal);
         Assert.Equal(new[] { "cash", "cash", "credit_card", "pix" }, entries.Page.Items.Select(x => x.MethodCode));
         Assert.All(entries.Page.Items, x => Assert.Equal(appointment.AppointmentNumber, x.AppointmentNumber));
         Assert.All(entries.Page.Items, x => Assert.Contains("Oftalmologia", x.Description));
@@ -999,7 +1045,12 @@ public sealed class CashManagementIntegrationTests
         database.ChangeTracker.Clear();
         var reversed = await database.Appointments.AsNoTracking().SingleAsync(a => a.Id == id);
         Assert.Equal("pending", reversed.StatusCode);
-        Assert.Equal(148, (await manager.ConfirmPaymentAsync(actorId, id, Key(),
+        var removedItem = updated.AppointmentServiceItems.Single(x => x.AppointmentTypeId == paidExtraA.Id);
+        var afterRemoval = await procedures.QuoteAsync(actorId, id,
+            new([], reversed.RowVersion, [paidExtraA.Id]), default);
+        Assert.Equal(149.5m - removedItem.SupplementalNetBaseAmount!.Value
+            + removedItem.SupplementalDiscountAmount - removedItem.SupplementalSurchargeAmount, afterRemoval.Total);
+        Assert.Equal(149.5m, (await manager.ConfirmPaymentAsync(actorId, id, Key(),
             new("pix", now, null, null, reversed.RowVersion), default)).Amount);
 
         var insurance = new Appointment
@@ -1068,13 +1119,15 @@ public sealed class CashManagementIntegrationTests
         Task<Appointment> ReadFollowUp() => database.Appointments.AsNoTracking().Include(x => x.CurrentPayment)
             .Include(x => x.AppointmentServiceItems).SingleAsync(x => x.Id == followUp.Id);
 
-        var followUpQuote = await procedures.QuoteAsync(actorId, followUp.Id, new([paidExtraA.Id, freeExtra.Id], 1), default);
+        var followUpQuote = await procedures.QuoteAsync(actorId, followUp.Id,
+            new([paidExtraA.Id, freeExtra.Id], 1, Discount: new("percent", 10)), default);
         Assert.True(followUpQuote.DueNow > 0);
         Assert.Equal(followUpQuote.Total, followUpQuote.DueNow);
         await Assert.ThrowsAsync<ManagerRuleException>(() => procedures.AddAsync(actorId, followUp.Id, Key(),
             new([paidExtraA.Id, freeExtra.Id], 1), default));
         var receipt = await procedures.AddAsync(actorId, followUp.Id, Key(),
-            new([paidExtraA.Id, freeExtra.Id], 1, [new("pix", followUpQuote.DueNow, null, null)]), default);
+            new([paidExtraA.Id, freeExtra.Id], 1, [new("pix", followUpQuote.DueNow, null, null)],
+                Discount: new("percent", 10)), default);
         var followUpPaid = await ReadFollowUp();
         Assert.Equal("confirmed", followUpPaid.StatusCode);
         Assert.False(followUpPaid.PaymentDeferred);
@@ -1087,9 +1140,11 @@ public sealed class CashManagementIntegrationTests
         Assert.Contains(followUpOptions.Items, x => x.Id == paidExtraA.Id && !x.CanToggle);
         Assert.False((await manager.AppointmentAsync(followUp.Id, default)).CanConfirmPayment);
 
-        var secondQuote = await procedures.QuoteAsync(actorId, followUp.Id, new([paidExtraB.Id], receipt.RowVersion), default);
+        var secondQuote = await procedures.QuoteAsync(actorId, followUp.Id,
+            new([paidExtraB.Id], receipt.RowVersion, Surcharge: new("percent", 10)), default);
         var secondReceipt = await procedures.AddAsync(actorId, followUp.Id, Key(),
-            new([paidExtraB.Id], receipt.RowVersion, [new("cash", secondQuote.DueNow, null, null)]), default);
+            new([paidExtraB.Id], receipt.RowVersion, [new("cash", secondQuote.DueNow, null, null)],
+                Surcharge: new("percent", 10)), default);
         var detail = await manager.AppointmentAsync(followUp.Id, default);
         Assert.True(detail.CanCancelPayment);
         Assert.Equal(2, detail.ProcedurePayments.Count);
