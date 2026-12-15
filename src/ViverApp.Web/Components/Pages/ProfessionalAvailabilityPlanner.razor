@@ -110,12 +110,18 @@
 @if (Plan is not null && SelectedMode == "recurring")
 {
     @RecurringContent
+    @if (ManageRecurringExceptions && Plan.Mode == "recurring")
+    {
+        <RecurringAvailabilityExceptionsEditor @key="(ProfessionalId, RecurringSchedule)" ProfessionalId="ProfessionalId" />
+    }
 }
 
 @code {
     [Parameter, EditorRequired] public ulong ProfessionalId { get; set; }
     [Parameter] public EventCallback<string> OnModeChanged { get; set; }
     [Parameter] public RenderFragment? RecurringContent { get; set; }
+    [Parameter] public bool ManageRecurringExceptions { get; set; }
+    [Parameter] public IReadOnlyList<ManagerProfessionalWeeklyHour>? RecurringSchedule { get; set; }
     private IJSObjectReference? Module;
     private ulong LoadedId;
     private ProfessionalAvailabilityPlan? Plan;

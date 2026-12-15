@@ -92,7 +92,10 @@ public sealed record CurrentAccountResponse(
     bool EmailVerified,
     bool PhoneVerified,
     bool MfaSatisfied,
-    string Destination);
+    string Destination)
+{
+    public bool AuthenticatorEnabled { get; init; }
+}
 
 public sealed record RegistrationOption(uint Id, string Name);
 

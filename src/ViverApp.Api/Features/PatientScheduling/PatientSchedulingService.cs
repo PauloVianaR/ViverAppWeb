@@ -905,6 +905,7 @@ public sealed class PatientSchedulingService(
         var exceptions = await database.ProfessionalAvailabilityExceptions.AsNoTracking()
             .Where(x => x.ProfessionalAccountId == doctorId && x.ExceptionDate >= from.ToDateTime(TimeOnly.MinValue)
                 && x.ExceptionDate <= until.ToDateTime(TimeOnly.MinValue)
+                && (!variableMode || !x.RecurringOnly)
                 && (x.ModalityCode == modality || x.ModalityCode == "both"))
             .ToListAsync(cancellationToken);
         var now = timeProvider.GetUtcNow();

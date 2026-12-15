@@ -1,0 +1,246 @@
+@using System.Globalization
+@implements IAsyncDisposable
+@inject IJSRuntime JavaScript
+@inject WebBackendOptions Backend
+@inject UiErrorNotifier Notices
+
+<section class="surface patient-panel patient-section" aria-labelledby="recurring-exceptions-@ProfessionalId">
+    <h3 id="recurring-exceptions-@ProfessionalId">Exceções por data</h3>
+    <p class="field-hint">Selecione até 31 dias da grade semanal para bloquear os agendamentos presenciais e online. A seleção permanece ao trocar de mês.</p>
+    @if (Plan is null)
+    {
+        @if (Loading)
+        {
+            <p role="status">Carregando exceções…</p>
+        }
+        else
+        {
+            <button type="button" class="button button--secondary" @onclick="LoadAsync">Carregar exceções</button>
+        }
+    }
+    else
+    {
+        <div class="recurring-calendar">
+            <div class="recurring-calendar__heading">
+                <button type="button" class="button button--secondary button--small" disabled="@(Busy || Month <= CurrentMonth)"
+                        aria-label="Mês anterior" @onclick="() => MoveMonthAsync(-1)">‹</button>
+                <h4 aria-live="polite">@Month.ToString("MMMM 'de' yyyy", Portuguese)</h4>
+                <button type="button" class="button button--secondary button--small" disabled="@(Busy || Month == LastMonth)"
+                        aria-label="Próximo mês" @onclick="() => MoveMonthAsync(1)">›</button>
+            </div>
+            <div class="recurring-calendar__grid" role="group" aria-label="@($"Dias de {Month.ToString("MMMM 'de' yyyy", Portuguese)}")">
+                @foreach (var weekday in Weekdays)
+                {
+                    <span class="recurring-calendar__weekday">@weekday</span>
+                }
+                @for (var offset = 0; offset < (int)Month.DayOfWeek; offset++)
+                {
+                    <span aria-hidden="true"></span>
+                }
+                @for (var day = 1; day <= DateTime.DaysInMonth(Month.Year, Month.Month); day++)
+                {
+                    var date = Month.AddDays(day - 1);
+                    var eligible = EligibleDates.Contains(date);
+                    <button type="button" class="recurring-calendar__day" disabled="@(!eligible || Busy)"
+                            aria-pressed="@SelectedDates.Contains(date)" aria-current="@(date == Plan.Today ? "date" : null)"
+                            aria-label="@date.ToString("dddd, dd 'de' MMMM 'de' yyyy", Portuguese)"
+                            @onclick="() => ToggleDate(date)">@day</button>
+                }
+            </div>
+            @if (CalendarLoading)
+            {
+                <p class="field-hint" role="status">Consultando dias elegíveis…</p>
+            }
+            else if (CalendarFailed)
+            {
+                <button type="button" class="button button--secondary button--small" @onclick="LoadCalendarAsync">Recarregar calendário</button>
+            }
+            else if (EligibleDates.Count == 0)
+            {
+                <p class="field-hint" role="status">Nenhum dia elegível neste mês.</p>
+            }
+            @if (Editing is not null)
+            {
+                <p role="status">Selecione a nova data do bloqueio de @Editing.Date.ToString("dd/MM/yyyy").</p>
+            }
+            @if (SelectedDates.Count > 0)
+            {
+                <p class="field-hint" role="status">@SelectedDates.Count de @(Editing is null ? 31 : 1) dia(s) selecionado(s).</p>
+                <ul class="recurring-calendar__selection" aria-label="Datas selecionadas">
+                    @foreach (var date in SelectedDates.Order())
+                    {
+                        <li><button type="button" disabled="@Busy" @onclick="() => SelectedDates.Remove(date)"
+                                    aria-label="@($"Retirar {date:dd/MM/yyyy} da seleção")">@date.ToString("dd/MM/yyyy") <span aria-hidden="true">×</span></button></li>
+                    }
+                </ul>
+            }
+            <div class="patient-actions">
+                <button type="button" class="button" @onclick="SaveAsync" disabled="@(Busy || CalendarFailed || SelectedDates.Count == 0)">
+                    @(Editing is null ? (SelectedDates.Count <= 1 ? "Bloquear dia" : "Bloquear dias") : "Salvar alteração")
+                </button>
+                @if (Editing is not null || SelectedDates.Count > 0)
+                {
+                    <button type="button" class="button button--secondary" disabled="@Busy" @onclick="Reset">
+                        @(Editing is null ? "Limpar seleção" : "Cancelar edição")
+                    </button>
+                }
+            </div>
+        </div>
+
+        @if (Plan.Items.Count == 0)
+        {
+            <p>Nenhuma exceção registrada para hoje ou para os próximos dias.</p>
+        }
+        else
+        {
+            <div class="administrator-grid patient-section">
+                @foreach (var exception in Plan.Items)
+                {
+                    <article class="surface administrator-card" @key="exception.Id">
+                        <strong>@exception.Date.ToString("dd/MM/yyyy")</strong>
+                        <p>Dia bloqueado</p>
+                        <div class="patient-actions">
+                            <button type="button" class="button button--secondary button--small" disabled="@Busy"
+                                    @onclick="() => EditAsync(exception)" aria-label="@($"Editar bloqueio de {exception.Date:dd/MM/yyyy}")">Editar</button>
+                            <button type="button" class="button button--danger button--small" disabled="@Busy"
+                                    @onclick="() => RemoveAsync(exception)" aria-label="@($"Remover bloqueio de {exception.Date:dd/MM/yyyy}")">Remover</button>
+                        </div>
+                    </article>
+                }
+            </div>
+        }
+
+    }
+</section>
+
+@code {
+    [Parameter, EditorRequired] public ulong ProfessionalId { get; set; }
+
+    private IJSObjectReference? Module;
+    private ExceptionPlan? Plan;
+    private BlockedDate? Editing;
+    private DateOnly Month;
+    private DateOnly CurrentMonth => FirstOfMonth(Plan!.Today);
+    private static readonly DateOnly LastMonth = new(9998, 12, 1);
+    private static readonly CultureInfo Portuguese = CultureInfo.GetCultureInfo("pt-BR");
+    private static readonly string[] Weekdays = ["dom", "seg", "ter", "qua", "qui", "sex", "sáb"];
+    private readonly HashSet<DateOnly> SelectedDates = [];
+    private HashSet<DateOnly> EligibleDates = [];
+    private bool Loading = true;
+    private bool CalendarLoading, CalendarFailed, Saving;
+    private bool Busy => Saving || CalendarLoading;
+    private string Path => $"api/v1/professionals/{ProfessionalId}/availability-plan/recurring-exceptions";
+
+    private sealed record BlockedDate(ulong Id, DateOnly Date, ulong RowVersion);
+    private sealed record ExceptionPlan(DateOnly Today, IReadOnlyList<BlockedDate> Items);
+    private sealed record ExceptionCalendar(IReadOnlyList<DateOnly> EligibleDates);
+
+    protected override async Task OnAfterRenderAsync(bool firstRender)
+    {
+        if (!firstRender) return;
+        await LoadAsync();
+        await InvokeAsync(StateHasChanged);
+    }
+
+    private async Task LoadAsync()
+    {
+        Loading = true;
+        try
+        {
+            Module ??= await JavaScript.InvokeAsync<IJSObjectReference>("import", "/js/identity-access.js");
+            Plan = await Module.InvokeAsync<ExceptionPlan>("get", Backend.BaseUrl.ToString(), Path);
+            Month = CurrentMonth;
+            Reset();
+            await LoadCalendarAsync();
+        }
+        catch (JSException error) { Notices.Show(UiErrorNotifier.Normalize(error.Message)); }
+        finally { Loading = false; }
+    }
+
+    private static DateOnly FirstOfMonth(DateOnly date) => new(date.Year, date.Month, 1);
+
+    private async Task LoadCalendarAsync()
+    {
+        if (Module is null) return;
+        EligibleDates.Clear();
+        CalendarLoading = true;
+        CalendarFailed = false;
+        try
+        {
+            var calendar = await Module.InvokeAsync<ExceptionCalendar>("get", Backend.BaseUrl.ToString(),
+                $"{Path}/calendar?month={Month:yyyy-MM-dd}");
+            EligibleDates = calendar.EligibleDates.ToHashSet();
+        }
+        catch (JSException error)
+        {
+            CalendarFailed = true;
+            Notices.Show(UiErrorNotifier.Normalize(error.Message));
+        }
+        finally { CalendarLoading = false; }
+    }
+
+    private async Task MoveMonthAsync(int delta)
+    {
+        if (Busy) return;
+        Month = Month.AddMonths(delta);
+        await LoadCalendarAsync();
+    }
+
+    private async Task EditAsync(BlockedDate exception)
+    {
+        Reset();
+        Editing = exception;
+        Month = FirstOfMonth(exception.Date);
+        await LoadCalendarAsync();
+    }
+
+    private void ToggleDate(DateOnly date)
+    {
+        if (Busy || !EligibleDates.Contains(date) || SelectedDates.Remove(date)) return;
+        if (Editing is not null) SelectedDates.Clear();
+        if (SelectedDates.Count < 31) SelectedDates.Add(date);
+    }
+
+    private void Reset()
+    {
+        Editing = null;
+        SelectedDates.Clear();
+    }
+
+    private Task SaveAsync()
+    {
+        if (SelectedDates.Count == 0) return Task.CompletedTask;
+        return Editing is { } editing
+            ? ChangeAsync($"{Path}/{editing.Id}", "PUT", new { date = SelectedDates.Single(), editing.RowVersion }, "Bloqueio atualizado.")
+            : ChangeAsync($"{Path}/batch", "POST", new { dates = SelectedDates.Order().ToArray() },
+                SelectedDates.Count == 1 ? "Dia bloqueado." : $"{SelectedDates.Count} dias bloqueados.");
+    }
+
+    private Task RemoveAsync(BlockedDate exception) => ChangeAsync(
+        $"{Path}/{exception.Id}?rowVersion={exception.RowVersion}", "DELETE", new { }, "Bloqueio removido.");
+
+    private async Task ChangeAsync(string path, string method, object body, string message)
+    {
+        if (Busy || Module is null) return;
+        Saving = true;
+        try
+        {
+            Plan = await Module.InvokeAsync<ExceptionPlan>("sendMethod", Backend.BaseUrl.ToString(), path, method, body);
+            Reset();
+            Notices.Notify(message);
+        }
+        catch (JSException error) { Notices.Show(UiErrorNotifier.Normalize(error.Message)); }
+        finally
+        {
+            await LoadCalendarAsync();
+            Saving = false;
+        }
+    }
+
+    public async ValueTask DisposeAsync()
+    {
+        if (Module is null) return;
+        try { await Module.DisposeAsync(); }
+        catch (JSDisconnectedException) { }
+    }
+}

@@ -8,7 +8,10 @@ public sealed record WebCurrentAccount(
     bool EmailVerified,
     bool PhoneVerified,
     bool MfaSatisfied,
-    string Destination);
+    string Destination)
+{
+    public bool AuthenticatorEnabled { get; init; }
+}
 
 public sealed record WebAuthenticationResult(
     bool Authenticated,

@@ -15,6 +15,20 @@
         <h2 id="methods-title">Métodos de acesso</h2>
         <div class="security-method"><div><strong>Senha</strong><span>Altere sua senha em uma sessão recente.</span></div><PasswordChangeButton /></div>
         <div class="security-method"><div><strong>Google</strong><span>Vincule somente após entrar com um método já confirmado.</span></div><a class="button button--secondary button--small" href="@Backend.GoogleLinkUrl">Vincular Google</a></div>
+        @if (Account is not null)
+        {
+            <div class="security-method">
+                <div><strong>Autenticador</strong><span>Confirme seus próximos acessos com um aplicativo autenticador.</span></div>
+                @if (Account.AuthenticatorEnabled)
+                {
+                    <span class="badge badge--success">Ativo</span>
+                }
+                else
+                {
+                    <a class="button button--secondary button--small" href="/acesso?modo=autenticador">Configurar autenticador</a>
+                }
+            </div>
+        }
     </section>
     <section class="surface security-panel" aria-labelledby="sessions-title">
         <div class="security-heading"><h2 id="sessions-title">Sessões ativas</h2><button class="button button--danger button--small" type="button" @onclick="RevokeAllAsync" disabled="@IsBusy">Sair de todos</button></div>
@@ -50,6 +64,7 @@
 @code {
     private IJSObjectReference? module;
     private readonly List<WebSession> Sessions = [];
+    private WebCurrentAccount? Account;
     private WebNotificationPreferences? Preferences;
     private bool ReminderEmailEnabled, ReminderSmsEnabled, PremiumUpdatesEnabled;
     private bool IsLoading = true;
@@ -62,6 +77,7 @@
         try
         {
             var client = module!;
+            Account = await client.InvokeAsync<WebCurrentAccount?>("tryGetCurrent", Backend.BaseUrl.ToString());
             Sessions.Clear();
             Sessions.AddRange(await client.InvokeAsync<IReadOnlyList<WebSession>>("get", Backend.BaseUrl.ToString(), "api/v1/auth/sessions"));
             Preferences = await client.InvokeAsync<WebNotificationPreferences>("get", Backend.BaseUrl.ToString(), "api/v1/notifications/preferences");

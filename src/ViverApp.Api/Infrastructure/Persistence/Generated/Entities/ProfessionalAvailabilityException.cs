@@ -25,5 +25,7 @@ public partial class ProfessionalAvailabilityException
 
     public ulong RowVersion { get; set; }
 
+    public bool RecurringOnly { get; set; }
+
     public virtual ProfessionalProfile ProfessionalAccount { get; set; } = null!;
 }

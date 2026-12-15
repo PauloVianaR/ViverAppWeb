@@ -286,7 +286,8 @@ public sealed class DoctorExperienceService(ViverAppDbContext database, UserMana
             && x.ExceptionDate >= from.ToDateTime(TimeOnly.MinValue) && x.ExceptionDate <= to.ToDateTime(TimeOnly.MinValue)).OrderBy(x => x.ExceptionDate).ThenBy(x => x.StartTime)
             .ToArrayAsync(ct);
         var exceptions = exceptionRows.Select(x => new ProfessionalAvailabilityExceptionResponse(x.Id, DateOnly.FromDateTime(x.ExceptionDate), x.ModalityCode, x.IsAvailable,
-            x.StartTime.HasValue ? TimeOnly.FromTimeSpan(x.StartTime.Value) : null, x.EndTime.HasValue ? TimeOnly.FromTimeSpan(x.EndTime.Value) : null, x.RowVersion)).ToArray();
+            x.StartTime.HasValue ? TimeOnly.FromTimeSpan(x.StartTime.Value) : null, x.EndTime.HasValue ? TimeOnly.FromTimeSpan(x.EndTime.Value) : null,
+            x.RowVersion, x.RecurringOnly)).ToArray();
         return new(preference.OnlineEnabled, preference.MaxOnlineDaily, preference.MaxInPersonDaily, preference.RowVersion, hours, exceptions);
     }
 
@@ -311,12 +312,12 @@ public sealed class DoctorExperienceService(ViverAppDbContext database, UserMana
         var start = request.StartsAt?.ToTimeSpan(); var end = request.EndsAt?.ToTimeSpan();
         if (request.IsAvailable && request.ModalityCode is "in_person" or "both" && !await InsideClinicHours(request.Date, start!.Value, end!.Value, ct))
             throw Conflict("A faixa presencial precisa estar dentro do horário da clínica.");
-        var overlap = await database.ProfessionalAvailabilityExceptions.AsNoTracking().AnyAsync(x => x.ProfessionalAccountId == doctor
+        var overlap = await database.ProfessionalAvailabilityExceptions.AsNoTracking().AnyAsync(x => x.ProfessionalAccountId == doctor && !x.RecurringOnly
             && x.ExceptionDate == request.Date.ToDateTime(TimeOnly.MinValue) && x.Id != id && (x.ModalityCode == request.ModalityCode || x.ModalityCode == "both" || request.ModalityCode == "both")
             && (!x.IsAvailable || !request.IsAvailable || x.StartTime < end && x.EndTime > start), ct);
         if (overlap) throw Conflict("A exceção conflita com outra configuração da data.");
         var now = clock.GetUtcNow().UtcDateTime; ProfessionalAvailabilityException entity;
-        if (id.HasValue) { entity = await database.ProfessionalAvailabilityExceptions.SingleOrDefaultAsync(x => x.Id == id && x.ProfessionalAccountId == doctor, ct) ?? throw Missing(); RequireVersion(entity.RowVersion, request.RowVersion); entity.RowVersion++; }
+        if (id.HasValue) { entity = await database.ProfessionalAvailabilityExceptions.SingleOrDefaultAsync(x => x.Id == id && x.ProfessionalAccountId == doctor && !x.RecurringOnly, ct) ?? throw Missing(); RequireVersion(entity.RowVersion, request.RowVersion); entity.RowVersion++; }
         else { if (request.RowVersion != 0) throw Conflict("Versão inválida para nova exceção."); entity = new() { ProfessionalAccountId = doctor, CreatedAtUtc = now, RowVersion = 1 }; database.ProfessionalAvailabilityExceptions.Add(entity); }
         entity.ExceptionDate = request.Date.ToDateTime(TimeOnly.MinValue); entity.ModalityCode = request.ModalityCode;
         entity.IsAvailable = request.IsAvailable; entity.StartTime = start; entity.EndTime = end; entity.UpdatedAtUtc = now;
@@ -327,7 +328,7 @@ public sealed class DoctorExperienceService(ViverAppDbContext database, UserMana
 
     public async Task DeleteExceptionAsync(ulong doctor, ulong id, ulong version, CancellationToken ct)
     {
-        var entity = await database.ProfessionalAvailabilityExceptions.SingleOrDefaultAsync(x => x.Id == id && x.ProfessionalAccountId == doctor, ct) ?? throw Missing();
+        var entity = await database.ProfessionalAvailabilityExceptions.SingleOrDefaultAsync(x => x.Id == id && x.ProfessionalAccountId == doctor && !x.RecurringOnly, ct) ?? throw Missing();
         RequireVersion(entity.RowVersion, version); database.ProfessionalAvailabilityExceptions.Remove(entity); await SaveAsync(ct);
         await audit.WriteAsync("professional.availability.exception.deleted", doctor, "professional_availability_exception", id.ToString(), null, ct);
     }

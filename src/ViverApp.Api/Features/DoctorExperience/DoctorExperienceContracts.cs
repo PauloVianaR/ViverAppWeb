@@ -60,7 +60,7 @@ public sealed record DoctorAppointmentDetailResponse(DoctorAppointmentResponse A
 public sealed record ProfessionalWeeklyHourResponse(ulong Id, byte DayOfWeek, TimeOnly StartsAt, TimeOnly EndsAt,
     DateOnly? ValidFrom, DateOnly? ValidUntil, bool IsActive, ulong RowVersion, string ModalityCode);
 public sealed record ProfessionalAvailabilityExceptionResponse(ulong Id, DateOnly Date, string ModalityCode,
-    bool IsAvailable, TimeOnly? StartsAt, TimeOnly? EndsAt, ulong RowVersion);
+    bool IsAvailable, TimeOnly? StartsAt, TimeOnly? EndsAt, ulong RowVersion, bool RecurringOnly = false);
 public sealed record DoctorAvailabilityResponse(bool OnlineEnabled, ushort MaxOnlineDaily, ushort MaxInPersonDaily,
     ulong PreferenceRowVersion, IReadOnlyList<ProfessionalWeeklyHourResponse> WeeklyHours,
     IReadOnlyList<ProfessionalAvailabilityExceptionResponse> Exceptions);

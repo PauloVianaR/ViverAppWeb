@@ -20,7 +20,28 @@ else if(Profile is not null){
 }
 @if(AvailabilityMode == "recurring")
 {
-<h3>Exceções por data</h3><div class="patient-grid">@foreach(var item in Availability?.Exceptions??[]){<article class="doctor-service"><strong>@item.Date.ToString("dd/MM/yyyy")</strong><p>@FormatException(item) · @Modality(item.ModalityCode)</p><div class="patient-actions"><button class="button button--secondary button--small" @onclick="()=>EditException(item)">Editar</button><button class="button button--danger button--small" @onclick="()=>DeleteException(item)">Remover</button></div></article>}</div><button class="button button--secondary" @onclick="NewException">Adicionar exceção</button>
+    <h3>Exceções por data</h3>
+    <div class="patient-grid">
+        @foreach (var item in Availability?.Exceptions ?? [])
+        {
+            <article class="doctor-service">
+                <strong>@item.Date.ToString("dd/MM/yyyy")</strong>
+                <p>@FormatException(item) · @Modality(item.ModalityCode)</p>
+                @if (item.RecurringOnly)
+                {
+                    <p class="field-hint">Bloqueio registrado pela clínica.</p>
+                }
+                else
+                {
+                    <div class="patient-actions">
+                        <button class="button button--secondary button--small" @onclick="() => EditException(item)">Editar</button>
+                        <button class="button button--danger button--small" @onclick="() => DeleteException(item)">Remover</button>
+                    </div>
+                }
+            </article>
+        }
+    </div>
+    <button class="button button--secondary" @onclick="NewException">Adicionar exceção</button>
 }
 </details>
 <details id="seguranca" class="surface patient-panel patient-section doctor-profile-section"><summary>Contatos e segurança</summary><p>E-mail: @(Profile.Email ?? "Não informado")</p><p>Telefone: @(Profile.Phone ?? "Não informado")</p>

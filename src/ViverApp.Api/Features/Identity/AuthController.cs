@@ -458,7 +458,10 @@ public sealed class AuthController(
             user.EmailConfirmed,
             user.PhoneNumberConfirmed,
             User.HasClaim(ViverAppClaimTypes.MfaSatisfied, bool.TrueString),
-            RoleDestination(user.RoleCode)));
+            RoleDestination(user.RoleCode))
+        {
+            AuthenticatorEnabled = await userManager.GetTwoFactorEnabledAsync(user),
+        });
     }
 
     [Authorize(Policy = ViverAppPolicies.MfaEnrollment)]
@@ -489,13 +492,15 @@ public sealed class AuthController(
             return Problem(statusCode: StatusCodes.Status500InternalServerError);
         }
 
-        // ResetAuthenticatorKeyAsync rotates the security stamp. Reissue the restricted
-        // enrollment session so the following confirmation request remains authenticated.
+        // A troca da chave gira o security stamp. O acesso administrativo continua
+        // restrito até a confirmação, enquanto a adesão opcional mantém a sessão existente.
+        var previouslyAuthorized = user.RoleCode != ViverAppRoles.Administrator
+            && User.HasClaim(ViverAppClaimTypes.MfaSatisfied, bool.TrueString);
         await sessionService.RevokeCurrentAsync("mfa_enrollment_started", HttpContext.RequestAborted);
         await sessionService.SignInAsync(
             user,
             authenticationMethod,
-            mfaSatisfied: false,
+            mfaSatisfied: previouslyAuthorized,
             persistent: false,
             HttpContext.RequestAborted);
 

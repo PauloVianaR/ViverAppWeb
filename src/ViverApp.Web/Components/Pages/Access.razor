@@ -178,20 +178,20 @@
         }
         else if (Mode == "mfa-setup")
         {
-            <header><p class="eyebrow">Proteção obrigatória</p><h2>Configure o MFA</h2><p>Adicione a chave ao autenticador e confirme com um código.</p></header>
+            <header><p class="eyebrow">Segurança da conta</p><h2>Configure o MFA</h2><p>Adicione o ViverApp ao seu aplicativo autenticador e confirme com um código.</p></header>
             <div class="access-form">
                 @if (RecoveryCodes.Count > 0)
                 {
                     <div class="recovery-codes" role="status"><strong>Guarde estes recovery codes em local seguro. Eles não serão exibidos novamente.</strong>@foreach (var recoveryCode in RecoveryCodes){<code>@recoveryCode</code>}</div>
                     <button class="button" type="button" @onclick="RedirectCurrentAccountAsync">Continuar para minha área</button>
                 }
-                else if (string.IsNullOrWhiteSpace(AuthenticatorKey))
+                else if (AuthenticatorSetup is null)
                 {
                     <button class="button" type="button" @onclick="BeginMfaSetupAsync" disabled="@IsBusy">Gerar chave segura</button>
                 }
                 else
                 {
-                    <code class="authenticator-key">@AuthenticatorKey</code>
+                    <AuthenticatorSetupKey SharedKey="@AuthenticatorSetup.SharedKey" AuthenticatorUri="@AuthenticatorSetup.AuthenticatorUri" />
                     <div class="field"><label for="mfa-code">Código do autenticador</label><input id="mfa-code" autocomplete="one-time-code" inputmode="numeric" @bind="Code" /></div>
                     <button class="button" type="button" @onclick="CompleteMfaSetupAsync" disabled="@IsBusy">Ativar MFA</button>
                 }
@@ -237,7 +237,7 @@
     private uint PrimarySpecialtyId;
     private string Website = string.Empty;
     private string Code = string.Empty;
-    private string? AuthenticatorKey;
+    private MfaSetup? AuthenticatorSetup;
     private readonly List<string> RecoveryCodes = [];
     private Guid RequestId;
     private bool RememberMe;
@@ -309,6 +309,13 @@
             else if (Result == "explicit_link_required") ShowError("Já existe uma conta com este e-mail. Entre por senha ou código e vincule o Google nas configurações.");
             else if (!string.IsNullOrWhiteSpace(Result)) ShowError("O acesso pelo Google não foi concluído. Tente novamente.");
             else if (InitialMode == "cadastro") Mode = "register";
+            else if (InitialMode == "autenticador")
+            {
+                var account = await module.InvokeAsync<WebCurrentAccount?>("tryGetCurrent", Backend.BaseUrl.ToString());
+                if (account is { MfaSatisfied: true, AuthenticatorEnabled: false }) Mode = "mfa-setup";
+                else if (account is { MfaSatisfied: true }) Navigation.NavigateTo("/seguranca");
+                else ShowError("Entre na sua conta para configurar o autenticador.");
+            }
         }
         catch (Exception exception) { ShowError(exception is JSException ? ToUserMessage(exception) : UiErrorNotifier.UnexpectedMessage); }
         finally { IsLoading = false; StateHasChanged(); }
@@ -400,8 +407,19 @@
     private async Task CompleteLoginCodeAsync() => await RunAsync(async () => await HandleAuthenticationAsync(await SendAsync<WebAuthenticationResult>("api/v1/auth/login/code/complete", new { requestId = RequestId, code = Code })));
     private async Task CompleteRecoveryAsync() => await RunAsync(async () => { await SendAsync<object?>("api/v1/auth/password/recovery/complete", new { requestId = RequestId, code = Code, newPassword = Password }); Mode = "login"; ShowNotice("Senha alterada. Entre com a nova senha."); });
     private async Task CompleteMfaAsync() => await RunAsync(async () => await HandleAuthenticationAsync(await SendAsync<WebAuthenticationResult>("api/v1/auth/mfa/complete-signin", new { totpCode = Code.All(char.IsAsciiDigit) && Code.Length == 6 ? Code : null, recoveryCode = Code.All(char.IsAsciiDigit) && Code.Length == 6 ? null : Code })));
-    private async Task BeginMfaSetupAsync() => await RunAsync(async () => { var value = await SendAsync<MfaSetup>("api/v1/auth/mfa/authenticator/begin", new { }); AuthenticatorKey = value.SharedKey; });
-    private async Task CompleteMfaSetupAsync() => await RunAsync(async () => { var result = await SendAsync<MfaCompletion>("api/v1/auth/mfa/authenticator/complete", new { totpCode = Code }); RecoveryCodes.Clear(); RecoveryCodes.AddRange(result.RecoveryCodes); AuthenticatorKey = null; Code = string.Empty; ShowNotice("MFA ativado. Salve os códigos antes de continuar."); });
+    private Task BeginMfaSetupAsync() => RunAsync(async () =>
+    {
+        AuthenticatorSetup = await SendAsync<MfaSetup>("api/v1/auth/mfa/authenticator/begin", new { });
+    });
+    private Task CompleteMfaSetupAsync() => RunAsync(async () =>
+    {
+        var result = await SendAsync<MfaCompletion>("api/v1/auth/mfa/authenticator/complete", new { totpCode = Code });
+        RecoveryCodes.Clear();
+        RecoveryCodes.AddRange(result.RecoveryCodes);
+        AuthenticatorSetup = null;
+        Code = string.Empty;
+        ShowNotice("MFA ativado. Salve os códigos antes de continuar.");
+    });
 
     private async Task HandleAuthenticationAsync(WebAuthenticationResult result)
     {
