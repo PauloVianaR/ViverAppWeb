@@ -56,7 +56,7 @@ public sealed record DoctorAppointmentDetail(DoctorAppointment Appointment, IRea
 public sealed record ProfessionalWeeklyHour(ulong Id, byte DayOfWeek, TimeOnly StartsAt, TimeOnly EndsAt,
     DateOnly? ValidFrom, DateOnly? ValidUntil, bool IsActive, ulong RowVersion, string ModalityCode);
 public sealed record ProfessionalAvailabilityException(ulong Id, DateOnly Date, string ModalityCode, bool IsAvailable,
-    TimeOnly? StartsAt, TimeOnly? EndsAt, ulong RowVersion);
+    TimeOnly? StartsAt, TimeOnly? EndsAt, ulong RowVersion, bool RecurringOnly = false);
 public sealed record DoctorAvailability(bool OnlineEnabled, ushort MaxOnlineDaily, ushort MaxInPersonDaily,
     ulong PreferenceRowVersion, IReadOnlyList<ProfessionalWeeklyHour> WeeklyHours, IReadOnlyList<ProfessionalAvailabilityException> Exceptions);
 

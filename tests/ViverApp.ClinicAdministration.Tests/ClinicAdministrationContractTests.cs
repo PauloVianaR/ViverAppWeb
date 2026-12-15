@@ -99,6 +99,7 @@ public sealed class ClinicAdministrationContractTests : IAsyncLifetime
     [InlineData("/api/v1/administrator/analytics?from=2026-01-01&to=2026-01-31")]
     [InlineData("/api/v1/administrator/analytics-exports")]
     [InlineData("/api/v1/administrator/notifications")]
+    [InlineData("/api/v1/professionals/1/availability-plan/recurring-exceptions")]
     public async Task MasterDataQueries_RequireAuthentication(string path)
     {
         using var client = CreateClient();
@@ -124,6 +125,28 @@ public sealed class ClinicAdministrationContractTests : IAsyncLifetime
         {
             Assert.Contains(controller.GetCustomAttributes(typeof(ServiceFilterAttribute), true).Cast<ServiceFilterAttribute>(),
                 attribute => attribute.ServiceType == typeof(AdministratorStepUpFilter));
+        }
+    }
+
+    [Fact]
+    public void RecurringExceptions_RequireAdministratorOrManagerAndSchedulePermission()
+    {
+        var actions = new[]
+        {
+            nameof(ProfessionalAvailabilityPlanController.RecurringExceptions),
+            nameof(ProfessionalAvailabilityPlanController.RecurringExceptionCalendar),
+            nameof(ProfessionalAvailabilityPlanController.AddRecurringException),
+            nameof(ProfessionalAvailabilityPlanController.AddRecurringExceptions),
+            nameof(ProfessionalAvailabilityPlanController.UpdateRecurringException),
+            nameof(ProfessionalAvailabilityPlanController.RemoveRecurringException),
+        };
+        foreach (var name in actions)
+        {
+            var action = typeof(ProfessionalAvailabilityPlanController).GetMethod(name)!;
+            var authorization = Assert.Single(action.GetCustomAttributes(typeof(AuthorizeAttribute), true).Cast<AuthorizeAttribute>());
+            Assert.Equal(ViverAppRoles.Administrator + "," + ViverAppRoles.Manager, authorization.Roles);
+            var gate = Assert.Single(action.GetCustomAttributes(typeof(ManagerFeatureGateAttribute), true).Cast<ManagerFeatureGateAttribute>());
+            Assert.Equal("manager.professional_schedules_enabled", Assert.Single(gate.Arguments!));
         }
     }
 

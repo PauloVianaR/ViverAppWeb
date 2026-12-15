@@ -1045,6 +1045,145 @@ public sealed class PatientSchedulingConcurrencyTests
         }
     }
 
+    [Fact]
+    public async Task RecurringBlock_CanBeEditedAndDoesNotOverrideVariableAvailability()
+    {
+        var configuration = LoadConfiguration();
+        var fixture = await CreateFixtureAsync(configuration, free: true);
+        await using var database = CreateContext(configuration);
+        var actor = NewAccount(ViverAppRoles.Manager, "Gestor de teste de exceções",
+            $"recurring-block-{Guid.NewGuid():N}@example.test", fixture.UtcNow.UtcDateTime);
+        var holiday = new Holiday
+        {
+            HolidayDate = fixture.LocalDate.AddDays(14).ToDateTime(TimeOnly.MinValue),
+            Name = $"Feriado sintético {Guid.NewGuid():N}",
+            CreatedAtUtc = fixture.UtcNow.UtcDateTime,
+            UpdatedAtUtc = fixture.UtcNow.UtcDateTime,
+            RowVersion = 1,
+        };
+        try
+        {
+            database.Accounts.Add(actor);
+            database.Holidays.Add(holiday);
+            var weekly = await database.ProfessionalWeeklyHours.SingleAsync(x => x.ProfessionalAccountId == fixture.DoctorId);
+            weekly.ValidUntil = holiday.HolidayDate;
+            var preference = new ProfessionalPreference
+            {
+                ProfessionalAccountId = fixture.DoctorId,
+                AvailabilityMode = "recurring",
+                OnlineEnabled = true,
+                MaxOnlineDaily = 8,
+                MaxInPersonDaily = 16,
+                UpdatedAtUtc = fixture.UtcNow.UtcDateTime,
+                RowVersion = 1,
+            };
+            database.ProfessionalPreferences.Add(preference);
+            database.ProfessionalVariableHours.Add(new ProfessionalVariableHour
+            {
+                ProfessionalAccountId = fixture.DoctorId,
+                AvailableDate = fixture.LocalDate.ToDateTime(TimeOnly.MinValue),
+                StartTime = TimeSpan.FromHours(8),
+                EndTime = TimeSpan.FromHours(12),
+                ModalityCode = "online",
+                CreatedAtUtc = fixture.UtcNow.UtcDateTime,
+                UpdatedAtUtc = fixture.UtcNow.UtcDateTime,
+                RowVersion = 1,
+            });
+            await database.SaveChangesAsync();
+            var clock = new FixedTimeProvider(fixture.UtcNow);
+            var principal = new ClaimsPrincipal(new ClaimsIdentity(
+                [new Claim(ClaimTypes.NameIdentifier, actor.Id.ToString()),
+                 new Claim(ClaimTypes.Role, ViverAppRoles.Manager)], "Test"));
+            var http = new DefaultHttpContext { User = principal };
+            var audit = new IdentityAuditWriter(database, new HttpContextAccessor { HttpContext = http },
+                IdentitySecurityOptions.Load(configuration));
+            var controller = new ProfessionalAvailabilityPlanController(database, audit, clock)
+            {
+                ControllerContext = new ControllerContext { HttpContext = http },
+            };
+            var scheduling = new PatientSchedulingService(database, new NullAuditWriter(), clock);
+            var date = fixture.LocalDate;
+            const string modality = "online";
+            Task<IReadOnlyList<AvailableSlotResponse>> SlotsAsync() =>
+                scheduling.GetAvailableSlotsAsync(fixture.PatientId, fixture.DoctorId, fixture.AppointmentTypeId, modality, date, 1, default);
+            static RecurringAvailabilityExceptions Read(ActionResult<RecurringAvailabilityExceptions> result) =>
+                Assert.IsType<RecurringAvailabilityExceptions>(Assert.IsType<OkObjectResult>(result.Result).Value);
+            async Task<IReadOnlyList<DateOnly>> EligibleDatesAsync()
+            {
+                var response = await controller.RecurringExceptionCalendar(fixture.DoctorId, new(date.Year, date.Month, 1), default);
+                return Assert.IsType<RecurringAvailabilityExceptionCalendar>(Assert.IsType<OkObjectResult>(response.Result).Value).EligibleDates;
+            }
+
+            Assert.Equal(new[] { date, date.AddDays(7) }, await EligibleDatesAsync());
+            var invalidBatch = await controller.AddRecurringExceptions(fixture.DoctorId, new([date, date.AddDays(14)]), default);
+            Assert.Equal(409, Assert.IsType<ObjectResult>(invalidBatch.Result).StatusCode);
+            Assert.Empty(Read(await controller.RecurringExceptions(fixture.DoctorId, default)).Items);
+
+            Assert.NotEmpty(await SlotsAsync());
+            var request = new AppointmentCreateRequest(fixture.DoctorId, fixture.AppointmentTypeId, modality,
+                date, new TimeOnly(10, 0), null);
+            var booking = await AttemptCreateAsync(configuration, fixture.PatientId, $"recurring-conflict-{Guid.NewGuid():N}",
+                request, fixture.UtcNow, default);
+            var appointment = Assert.IsType<AppointmentResponse>(booking.Response);
+            Assert.Equal(409, Assert.IsType<ObjectResult>((await controller.AddRecurringException(fixture.DoctorId, new(date, 0), default)).Result).StatusCode);
+            Assert.DoesNotContain(date, await EligibleDatesAsync());
+            var bookedEntity = await database.Appointments.SingleAsync(x => x.Id == appointment.Id);
+            bookedEntity.StatusCode = "no_show";
+            bookedEntity.NoShowRecordedAtUtc = fixture.UtcNow.UtcDateTime;
+            bookedEntity.NoShowRecordedByAccountId = actor.Id;
+            await database.SaveChangesAsync();
+            Assert.DoesNotContain(date, await EligibleDatesAsync());
+            bookedEntity.StatusCode = "completed";
+            bookedEntity.CompletedAtUtc = fixture.UtcNow.UtcDateTime;
+            bookedEntity.CompletedByAccountId = fixture.DoctorId;
+            bookedEntity.NoShowRecordedAtUtc = null;
+            bookedEntity.NoShowRecordedByAccountId = null;
+            await database.SaveChangesAsync();
+            Assert.Contains(date, await EligibleDatesAsync());
+            bookedEntity.StatusCode = "confirmed";
+            bookedEntity.CompletedAtUtc = null;
+            bookedEntity.CompletedByAccountId = null;
+            await database.SaveChangesAsync();
+            await CancelAsync(configuration, fixture, appointment);
+            Assert.Contains(date, await EligibleDatesAsync());
+
+            var blocks = Read(await controller.AddRecurringExceptions(fixture.DoctorId, new([date, date.AddDays(7)]), default)).Items;
+            Assert.Equal(new[] { date, date.AddDays(7) }, blocks.Select(item => item.Date));
+            Assert.Empty(await EligibleDatesAsync());
+            var first = blocks[0];
+            Assert.Empty(await SlotsAsync());
+            var dayPlan = await new CalendarDayPlanService(database).GetAsync(actor.Id, ViverAppRoles.Manager, date, fixture.DoctorId, default);
+            Assert.Contains(date, dayPlan.UnavailableDays);
+            Assert.Equal(409, Assert.IsType<ObjectResult>((await controller.AddRecurringException(fixture.DoctorId, new(date, 0), default)).Result).StatusCode);
+
+            await controller.RemoveRecurringException(fixture.DoctorId, blocks[1].Id, blocks[1].RowVersion, default);
+            var edited = Assert.Single(Read(await controller.UpdateRecurringException(fixture.DoctorId, first.Id,
+                new(date.AddDays(7), first.RowVersion), default)).Items);
+            Assert.Equal(date.AddDays(7), edited.Date);
+            Assert.NotEmpty(await SlotsAsync());
+            Assert.Empty(Read(await controller.RemoveRecurringException(fixture.DoctorId, edited.Id, edited.RowVersion, default)).Items);
+
+            await controller.AddRecurringException(fixture.DoctorId, new(date, 0), default);
+            Assert.IsType<OkObjectResult>((await controller.ChangeMode(fixture.DoctorId, new("variable", preference.RowVersion), default)).Result);
+            Assert.NotEmpty(await SlotsAsync());
+            var booked = await AttemptCreateAsync(configuration, fixture.PatientId, $"recurring-block-{Guid.NewGuid():N}",
+                request, fixture.UtcNow, default);
+            Assert.NotNull(booked.Response);
+            Assert.Equal(409, Assert.IsType<ObjectResult>((await controller.ChangeMode(fixture.DoctorId,
+                new("recurring", preference.RowVersion), default)).Result).StatusCode);
+        }
+        finally
+        {
+            await DeleteFixtureAsync(configuration, fixture);
+            if (holiday.Id > 0) await database.Holidays.Where(x => x.Id == holiday.Id).ExecuteDeleteAsync();
+            if (actor.Id > 0)
+            {
+                await using var cleanup = CreateContext(configuration);
+                await cleanup.Accounts.Where(x => x.Id == actor.Id).ExecuteDeleteAsync();
+            }
+        }
+    }
+
     [Theory]
     [InlineData("completed")]
     [InlineData("canceled")]

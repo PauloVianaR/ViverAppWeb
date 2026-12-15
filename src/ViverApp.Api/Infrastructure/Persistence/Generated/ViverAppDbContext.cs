@@ -3013,6 +3013,7 @@ public partial class ViverAppDbContext : DbContext
                 .HasMaxLength(10)
                 .HasColumnName("modality_code");
             entity.Property(e => e.ProfessionalAccountId).HasColumnName("professional_account_id");
+            entity.Property(e => e.RecurringOnly).HasColumnName("recurring_only");
             entity.Property(e => e.RowVersion)
                 .HasDefaultValueSql("'1'")
                 .HasColumnName("row_version");

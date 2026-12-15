@@ -1,0 +1,41 @@
+@using QRCoder
+@inject IJSRuntime JavaScript
+@inject UiErrorNotifier Notices
+
+<div class="authenticator-setup">
+    <img class="authenticator-setup__qr" src="@QrImage" alt="QR Code para configurar o autenticador do ViverApp"
+         width="224" height="224" />
+    <p class="field-hint">Escaneie o QR Code no aplicativo autenticador ou adicione a chave manualmente.</p>
+    <code class="authenticator-setup__key">@SharedKey</code>
+    <button type="button" class="button button--secondary button--small" @onclick="CopyAsync">Copiar chave</button>
+</div>
+
+@code {
+    [Parameter, EditorRequired] public string SharedKey { get; set; } = "";
+    [Parameter, EditorRequired] public string AuthenticatorUri { get; set; } = "";
+
+    private string QrImage = "";
+    private string? RenderedUri;
+
+    protected override void OnParametersSet()
+    {
+        if (AuthenticatorUri == RenderedUri) return;
+
+        var png = PngByteQRCodeHelper.GetQRCode(AuthenticatorUri, QRCodeGenerator.ECCLevel.M, 8);
+        QrImage = $"data:image/png;base64,{Convert.ToBase64String(png)}";
+        RenderedUri = AuthenticatorUri;
+    }
+
+    private async Task CopyAsync()
+    {
+        try
+        {
+            await JavaScript.InvokeVoidAsync("navigator.clipboard.writeText", SharedKey);
+            Notices.Notify("Chave copiada.");
+        }
+        catch (JSException)
+        {
+            Notices.Show("O navegador não permitiu copiar a chave. Selecione o texto da chave e copie manualmente.");
+        }
+    }
+}

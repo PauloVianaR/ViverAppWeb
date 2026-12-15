@@ -37,7 +37,8 @@ public sealed class CalendarDayPlanService(ViverAppDbContext database)
         var variable = preference != "variable" ? [] : await database.ProfessionalVariableHours.AsNoTracking()
             .Where(h => h.ProfessionalAccountId == professional && h.AvailableDate >= from && h.AvailableDate <= through).ToArrayAsync(ct);
         var exceptions = await database.ProfessionalAvailabilityExceptions.AsNoTracking()
-            .Where(h => h.ProfessionalAccountId == professional && h.ExceptionDate >= from && h.ExceptionDate <= through).ToArrayAsync(ct);
+            .Where(h => h.ProfessionalAccountId == professional && h.ExceptionDate >= from && h.ExceptionDate <= through
+                && (preference != "variable" || !h.RecurringOnly)).ToArrayAsync(ct);
         var holidays = await database.Holidays.AsNoTracking()
             .Where(h => h.IsAnnual || h.HolidayDate >= from && h.HolidayDate <= through).ToArrayAsync(ct);
         var rawInterval = await database.ApplicationSettings.AsNoTracking().Where(s => s.SettingKey == "appointments.slot_interval_minutes")

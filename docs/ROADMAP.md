@@ -519,6 +519,16 @@ Cada fase deve:
 
 **Validação:** migration 0071 aplicada no MySQL 8.0.41 local, EF regenerado por DB-First, compilação sem avisos ou erros, 18 testes de caixa e 115 de Web aprovados. O navegador integrado confirmou o detalhamento financeiro e o recálculo em percentual e em reais no Gestor, com conferência desktop, tablet e celular. Os dados sintéticos foram removidos. O modal é compartilhado com o Admin; a inspeção autenticada desse perfil ainda depende do novo vínculo MFA local.
 
+## Fase 39 — Exceções da disponibilidade semanal
+
+Gestores com permissão de horários e administradores podem selecionar vários dias, inclusive de meses diferentes, para bloquear a grade recorrente do profissional. São elegíveis somente dias a partir de hoje que pertencem à grade ativa, sem feriado, sem bloqueio de dia inteiro e sem atendimentos em situação diferente de cancelado ou concluído. A API revalida o lote inteiro e registra cada bloqueio em auditoria. Bloqueios cadastrados podem ser editados ou removidos individualmente.
+
+A migration 0072 identifica os bloqueios da grade recorrente. As faixas variáveis e as exceções existentes do perfil profissional conservam seu comportamento.
+
+O fluxo de configuração do autenticador exibe um QR Code gerado pelo ViverApp e permite copiar a chave manual. Ele é compartilhado pela primeira entrada do Administrador e pela ativação após entrar em Segurança da conta.
+
+No navegador integrado, foram conferidos a seleção de datas entre meses, o bloqueio em lote, os rótulos de modalidade em português e a exibição e cópia da chave do autenticador em desktop, tablet e celular. Os testes com MySQL 8.0.41 verificaram a rejeição de feriados, o efeito dos estados dos atendimentos, a edição de bloqueios e o isolamento do modo variável.
+
 ## Marcos sugeridos
 
 - **Marco A — Base confiável:** Fases 0 a 4.

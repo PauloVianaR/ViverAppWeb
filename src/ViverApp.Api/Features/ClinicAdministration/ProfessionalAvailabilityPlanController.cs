@@ -46,7 +46,7 @@ public sealed record VariableDaysWriteRequest(
 [Authorize]
 [ResponseCache(NoStore = true, Location = ResponseCacheLocation.None)]
 [ServiceFilter(typeof(AdministratorStepUpFilter))]
-public sealed class ProfessionalAvailabilityPlanController(
+public sealed partial class ProfessionalAvailabilityPlanController(
     ViverAppDbContext database, IdentityAuditWriter audit, TimeProvider clock) : ControllerBase
 {
     private static readonly string[] OpenAppointmentStatuses = ["pending", "confirmed", "arrived", "in_progress"];
@@ -308,7 +308,8 @@ public sealed class ProfessionalAvailabilityPlanController(
         var variable = mode == "variable" ? await database.ProfessionalVariableHours.AsNoTracking()
             .Where(x => x.ProfessionalAccountId == professionalId).ToListAsync(ct) : [];
         var exceptions = await database.ProfessionalAvailabilityExceptions.AsNoTracking()
-            .Where(x => x.ProfessionalAccountId == professionalId && x.IsAvailable).ToListAsync(ct);
+            .Where(x => x.ProfessionalAccountId == professionalId && (x.IsAvailable || mode == "recurring" && x.RecurringOnly))
+            .ToListAsync(ct);
         var affected = new List<ulong>();
         var affectedDates = new List<DateOnly>();
         foreach (var booking in bookings)
@@ -319,7 +320,8 @@ public sealed class ProfessionalAvailabilityPlanController(
             var overrideWindows = exceptions.Where(x => x.ExceptionDate.Date == start.Date
                 && Compatible(x.ModalityCode, booking.ModalityCode)).ToArray();
             var covered = overrideWindows.Length > 0
-                ? overrideWindows.Any(x => x.StartTime <= start.TimeOfDay && x.EndTime >= end.TimeOfDay)
+                ? overrideWindows.All(x => x.IsAvailable)
+                    && overrideWindows.Any(x => x.StartTime <= start.TimeOfDay && x.EndTime >= end.TimeOfDay)
                 : mode == "recurring"
                 ? weekly.Any(x => x.DayOfWeek == (byte)date.DayOfWeek
                     && (!x.ValidFrom.HasValue || x.ValidFrom.Value.Date <= start.Date)
